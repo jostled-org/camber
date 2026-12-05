@@ -11,6 +11,8 @@ use quote::quote;
 
 #[path = "../src/expand.rs"]
 mod expand;
+#[path = "../src/test_failure.rs"]
+mod test_failure;
 
 #[test]
 fn expansion_uses_the_standard_runtime_path_and_preserves_the_function() {

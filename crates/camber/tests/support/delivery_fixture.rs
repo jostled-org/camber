@@ -237,7 +237,7 @@ impl Tool {
             Self::Cargo => ("cargo 1.98.0 (797e8a9bc 2026-08-05)", "1.98.0"),
             Self::Clippy => ("clippy 0.1.98 (88d9e12ae1 2026-08-18)", "0.1.98"),
             Self::Rustfmt => ("rustfmt 1.9.0-stable (88d9e12ae1 2026-08-18)", "1.9.0"),
-            Self::Pedant => ("pedant 0.30.1", "0.30.1"),
+            Self::Pedant => ("pedant 0.31.1", "0.31.1"),
             Self::CargoDeny => ("cargo-deny 0.20.2", "0.20.2"),
         }
     }
@@ -249,7 +249,7 @@ impl Tool {
             Self::Cargo => ("cargo 1.97.0 (6f2c0a1b3 2026-06-24)", "1.97.0"),
             Self::Clippy => ("clippy 0.1.97 (51ff8ff5d0 2026-07-07)", "0.1.97"),
             Self::Rustfmt => ("rustfmt 1.8.0-stable (51ff8ff5d0 2026-07-07)", "1.8.0"),
-            Self::Pedant => ("pedant 0.30.0", "0.30.0"),
+            Self::Pedant => ("pedant 0.31.0", "0.31.0"),
             Self::CargoDeny => ("cargo-deny 0.20.1", "0.20.1"),
         }
     }

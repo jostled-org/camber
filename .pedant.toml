@@ -51,3 +51,8 @@ enabled = false
 
 [overrides."**/benches/**".forbid_macros]
 enabled = false
+
+# The one file that emits the panic a generated `#[camber::test]` fails with.
+# The panic runs in the caller's test, never in this crate.
+[overrides."**/camber-macros/src/test_failure.rs".forbid_macros]
+enabled = false

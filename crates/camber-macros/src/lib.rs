@@ -4,6 +4,7 @@
 //! that need a Tokio runtime with Camber context installed.
 
 mod expand;
+mod test_failure;
 
 use proc_macro::TokenStream;
 use syn::{ItemFn, parse_macro_input};

@@ -16,6 +16,7 @@ pub(crate) fn expand_test(arguments: TokenStream, input: ItemFn) -> TokenStream 
         return errors.to_compile_error();
     }
 
+    let failure = super::test_failure::runtime_failure();
     quote! {
         #[test]
         #(#attrs)*
@@ -23,7 +24,7 @@ pub(crate) fn expand_test(arguments: TokenStream, input: ItemFn) -> TokenStream 
             match ::camber::runtime::__test_async(|| async move #body) {
                 ::core::result::Result::Ok(()) => {}
                 ::core::result::Result::Err(error) => {
-                    ::core::panic!("camber test runtime failed: {:?}", error);
+                    #failure
                 }
             }
         }

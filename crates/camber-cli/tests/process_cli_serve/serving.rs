@@ -784,6 +784,10 @@ fn await_committed(
     refused: bool,
 ) -> Result<HttpResponse, FixtureError> {
     let deadline = Instant::now() + COMMIT_BOUND;
+    let state = match refused {
+        true => "unhealthy",
+        false => "recovered",
+    };
     loop {
         let response = server.method_request(method, host, path)?;
         match (
@@ -794,11 +798,7 @@ fn await_committed(
             (false, true) => std::thread::sleep(COMMIT_POLL),
             (false, false) => {
                 return Err(FixtureError::new(format!(
-                    "{method} {host}{path} did not observe the committed {} state within {COMMIT_BOUND:?}; last answer {}",
-                    match refused {
-                        true => "unhealthy",
-                        false => "recovered",
-                    },
+                    "{method} {host}{path} did not observe the committed {state} state within {COMMIT_BOUND:?}; last answer {}",
                     response.status
                 )));
             }
