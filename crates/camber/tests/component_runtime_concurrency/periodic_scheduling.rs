@@ -4,7 +4,6 @@ use crate::schedule_probes::{
 };
 use crate::scope_builders::probed_runtime;
 use camber::{RuntimeError, runtime};
-use chrono::{Datelike, Timelike};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -337,7 +336,9 @@ fn name_next_child(
 /// accepts it, the loop fires once, and its next lookup finds nothing — which
 /// is the arm under proof.
 fn single_occurrence_cron(lead: Duration) -> Box<str> {
-    let fire = chrono::Utc::now() + lead;
+    let fire = jiff::Timestamp::try_from(std::time::SystemTime::now() + lead)
+        .expect("the fire instant is representable")
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC);
     format!(
         "{} {} {} {} {} * {}",
         fire.second(),

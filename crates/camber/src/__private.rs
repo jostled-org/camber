@@ -158,6 +158,15 @@ pub use crate::lifecycle::FORCED_JOIN_GRACE;
 /// coordinator running a callback reads.
 pub use crate::runtime::frozen_resource_budget;
 
+/// The exact parse and lookup a cron schedule waits on, with the clock
+/// supplied.
+///
+/// Re-exported because no test can wait for a Sunday: a contract that read a
+/// parser of its own would prove that parser's rules, not the occurrences a
+/// live schedule fires at. It reads an expression and an instant, and owns
+/// nothing.
+pub use crate::schedule::cron_next_after;
+
 #[cfg(feature = "dns01")]
 #[doc(hidden)]
 pub fn write_dns01_credentials(

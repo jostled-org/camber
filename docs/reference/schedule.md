@@ -59,10 +59,11 @@ let handle = camber::schedule::cron("*/5 * * * *", || {
 
 Accepted expressions:
 
-- standard 5-field cron expressions
-- 6-field or 7-field expressions pass through as-is
+- 5 fields: minute, hour, day of month, month, day of week. It fires at second 0.
+- 6 fields: a seconds field first, then the five above.
+- 7 fields: the six above, then a year.
 
-For 5-field expressions, Camber prepends a `0` seconds field automatically.
+Times are UTC. Weekdays are numbered Quartz-style: 1 is Sunday and 7 is Saturday, and 0 is refused. Names such as `MON` and `JAN` work too. When both the day of month and the day of week are set, a day must match both: `0 0 13 * 6` fires only on a Friday the 13th.
 
 An expression the parser rejects returns `RuntimeError::Schedule` carrying the parser's message. So does an expression that parses but names no occurrence after now — a 7-field form pinned to a past year is the ordinary case. It is refused before any loop is built, rather than handed back as a live handle over a loop that can never fire. An expression that is finite but still ahead cannot be caught at construction: the loop warns and stops when it runs out, and the handle stays live.
 

@@ -2,10 +2,10 @@
 
 use camber::acme::AcmeConfig;
 use rustls::pki_types::pem::PemObject;
-use rustls_acme::CertCache;
-use rustls_acme::caches::DirCache;
 use std::net::SocketAddr;
 use std::time::Duration;
+use tokio_rustls_acme::CertCache;
+use tokio_rustls_acme::caches::DirCache;
 
 const READINESS_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -54,7 +54,7 @@ async fn wait_for_cached_endpoint(
 }
 
 /// Write a test cert to the DirCache and read it back. Verifies that the
-/// filesystem cache layer (used by rustls-acme) does a faithful round-trip.
+/// filesystem cache layer (used by tokio-rustls-acme) does a faithful round-trip.
 #[test]
 fn filesystem_cache_round_trip() {
     let tmp = tempfile::tempdir().unwrap();
@@ -129,12 +129,17 @@ fn cert_persists_across_restarts() {
     let tmp = tempfile::tempdir().unwrap();
     let cache = DirCache::new(tmp.path().to_path_buf());
 
-    // Generate an ECDSA P256 self-signed cert (same type rustls-acme uses).
-    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
-    let cert_pem = cert.cert.pem();
-    let key_pem = cert.signing_key.serialize_pem();
+    // An ECDSA P-256 self-signed cert, the key type tokio-rustls-acme
+    // generates. Named, because rcgen's default key type has changed before.
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+    let cert_pem = cert.pem();
+    let key_pem = key.serialize_pem();
 
-    // rustls-acme expects: private key PEM first, then cert chain PEM.
+    // tokio-rustls-acme expects: private key PEM first, then cert chain PEM.
     let cached_pem = format!("{key_pem}\n{cert_pem}");
 
     let domains = vec!["localhost".to_string()];
