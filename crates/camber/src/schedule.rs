@@ -3,7 +3,7 @@ use crate::runtime_state::LifecycleSignals;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Handle to a scheduled task. Call `cancel()` to stop it, `trigger()` to
 /// wake it immediately.
@@ -137,9 +137,13 @@ where
 
 /// Schedule a closure to run on a cron schedule.
 ///
-/// Accepts standard 5-field cron expressions (e.g. `"*/5 * * * *"`).
-/// A seconds field (`0`) is prepended automatically. Six or seven field
-/// expressions are passed through as-is.
+/// Accepts 5-field cron expressions (e.g. `"*/5 * * * *"`), which fire at
+/// second 0. A 6-field expression leads with a seconds field, and a 7-field
+/// one also ends with a year. Times are UTC.
+///
+/// Weekdays are numbered Quartz-style: 1 is Sunday and 7 is Saturday, and 0 is
+/// refused. Names such as `MON` work too. When both the day-of-month and the
+/// day-of-week are set, a day must match both.
 ///
 /// The closure runs on the Tokio runtime. Respects graceful shutdown.
 /// Note: `trigger()` on the returned handle is a no-op for cron schedules.
@@ -168,11 +172,8 @@ pub fn cron<F>(expr: &str, f: F) -> Result<ScheduleHandle, RuntimeError>
 where
     F: Fn() + Send + 'static,
 {
-    let normalized = normalize_cron_expr(expr);
-    let schedule: cron::Schedule = normalized
-        .parse()
-        .map_err(|e: cron::error::Error| RuntimeError::Schedule(e.to_string().into()))?;
-    reject_exhausted(&schedule, expr)?;
+    let schedule = CronSchedule::parse(expr)?;
+    reject_exhausted(&schedule)?;
 
     let trigger = Arc::new(tokio::sync::Notify::new());
     let (handle, cancelled) = ScheduleHandle::paired(&trigger);
@@ -296,7 +297,7 @@ async fn run_cron<F>(
     cancel: Arc<AtomicBool>,
     signals: LifecycleSignals,
     trigger: Arc<tokio::sync::Notify>,
-    schedule: cron::Schedule,
+    schedule: CronSchedule,
     f: F,
 ) where
     F: Fn() + Send + 'static,
@@ -306,8 +307,8 @@ async fn run_cron<F>(
         // `upcoming` resolves against a `now` of its own, so reading the clock a
         // second time for the delta would make the sleep short by the gap
         // between the two reads and fire the callback before its own occurrence.
-        let now = chrono::Utc::now();
-        let next = match schedule.after(&now).next() {
+        let now = SystemTime::now();
+        let next = match schedule.next_after(now) {
             Some(next) => next,
             None => {
                 // The expression is the only thing that says which schedule
@@ -321,7 +322,7 @@ async fn run_cron<F>(
                 break;
             }
         };
-        let until = (next - now).to_std().unwrap_or(Duration::ZERO);
+        let until = next.duration_since(now).unwrap_or(Duration::ZERO);
 
         let due = tokio::time::sleep(until);
         match next_wake(due, &trigger, &cancel, &signals).await {
@@ -338,11 +339,15 @@ async fn run_cron<F>(
 /// built. Without it a past-pinned expression parses, claims a scope child, and
 /// hands back a live handle for a loop whose first iteration finds nothing and
 /// stops — the same shape `validate_interval` refuses for a zero interval.
-fn reject_exhausted(schedule: &cron::Schedule, expr: &str) -> Result<(), RuntimeError> {
-    match schedule.after(&chrono::Utc::now()).next() {
+fn reject_exhausted(schedule: &CronSchedule) -> Result<(), RuntimeError> {
+    match schedule.next_after(SystemTime::now()) {
         Some(_) => Ok(()),
         None => Err(RuntimeError::Schedule(
-            format!("cron expression `{expr}` has no future occurrences").into(),
+            format!(
+                "cron expression `{}` has no future occurrences",
+                schedule.source()
+            )
+            .into(),
         )),
     }
 }
@@ -356,13 +361,66 @@ fn validate_interval(interval: Duration) -> Result<(), RuntimeError> {
     }
 }
 
-/// Normalize a cron expression to the 6-field format the cron crate expects.
-/// 5-field expressions (min hour dom month dow) get `0` prepended as seconds.
-/// 6-field and 7-field expressions pass through unchanged.
-fn normalize_cron_expr(expr: &str) -> std::borrow::Cow<'_, str> {
-    let fields = expr.split_whitespace().count();
-    match fields {
-        5 => std::borrow::Cow::Owned(format!("0 {expr}")),
-        _ => std::borrow::Cow::Borrowed(expr),
+/// One parsed cron expression, and the lookup every cron path reads it by.
+///
+/// `schedule::cron`, its loop, and the semantics contract all go through this
+/// type, so the time library and the parser stay behind it: the rest of the
+/// module reads only `SystemTime`.
+pub(crate) struct CronSchedule {
+    source: Box<str>,
+    schedule: croner::Cron,
+}
+
+impl CronSchedule {
+    /// Parse `expr`. A 5-field expression fires at second 0; a 6-field one
+    /// leads with seconds, and a 7-field one also ends with the year.
+    ///
+    /// Weekdays are numbered Quartz-style, 1 for Sunday to 7 for Saturday, and
+    /// a day-of-month and a day-of-week both set must both match.
+    pub(crate) fn parse(expr: &str) -> Result<Self, RuntimeError> {
+        let schedule = croner::parser::CronParser::builder()
+            .alternative_weekdays(true)
+            .dom_and_dow(true)
+            .build()
+            .parse(expr)
+            .map_err(|error| RuntimeError::Schedule(error.to_string().into()))?;
+        Ok(Self {
+            source: expr.into(),
+            schedule,
+        })
     }
+
+    /// The expression as the caller wrote it.
+    pub(crate) fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// The first occurrence strictly after `after`, or `None` when the
+    /// expression names no later instant.
+    ///
+    /// The lookup runs in UTC. Every failure of a parsed expression's lookup
+    /// means no reachable occurrence: croner reports running out as
+    /// `TimeSearchLimitExceeded`.
+    pub(crate) fn next_after(&self, after: SystemTime) -> Option<SystemTime> {
+        let after = jiff::Timestamp::try_from(after)
+            .ok()?
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+        let next = self.schedule.find_next_occurrence(&after, false).ok()?;
+        SystemTime::try_from(next.timestamp()).ok()
+    }
+}
+
+/// The occurrence `schedule::cron(expr, ..)` waits for after
+/// `after_unix_secs`, in seconds since the Unix epoch.
+///
+/// The same parse and lookup a live schedule runs, with the clock supplied.
+/// Semver-unsupported.
+#[doc(hidden)]
+pub fn cron_next_after(expr: &str, after_unix_secs: u64) -> Result<Option<u64>, RuntimeError> {
+    let schedule = CronSchedule::parse(expr)?;
+    let after = UNIX_EPOCH + Duration::from_secs(after_unix_secs);
+    Ok(schedule.next_after(after).map(|next| {
+        next.duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    }))
 }

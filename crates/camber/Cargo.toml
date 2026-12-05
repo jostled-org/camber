@@ -22,7 +22,7 @@ workspace = true
 profiling = ["dep:pprof"]
 ws = ["dep:tokio-tungstenite", "hyper/client"]
 grpc = ["dep:tonic", "dep:tonic-reflection", "dep:tonic-health"]
-acme = ["dep:rustls-acme"]
+acme = ["dep:tokio-rustls-acme"]
 dns01 = ["dep:instant-acme", "dep:x509-parser"]
 jemalloc = ["dep:tikv-jemallocator"]
 mimalloc = ["dep:mimalloc-crate"]
@@ -32,8 +32,8 @@ otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", 
 
 [dependencies]
 bytes = "1.11.1"
-chrono = { version = "0.4.20", default-features = false, features = ["now"] }
-cron = "0.17"
+croner = { version = "5.0.1", default-features = false, features = ["std", "jiff"] }
+jiff = { version = "1.1", default-features = false, features = ["std"] }
 crossbeam-channel = "0.5"
 http-body-util = "0.1"
 httpdate = "1"
@@ -68,7 +68,7 @@ metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.20", features = ["json"] }
-rustls-acme = { version = "0.15", optional = true, default-features = false, features = ["aws-lc-rs", "webpki-roots"] }
+tokio-rustls-acme = { version = "0.11", optional = true, default-features = false, features = ["tls-aws-lc-rs", "tls-webpki-roots"] }
 instant-acme = { version = "0.8", optional = true, features = ["rcgen"] }
 x509-parser = { version = "0.18.1", optional = true, default-features = false }
 opentelemetry = { version = "0.33", optional = true }
@@ -100,7 +100,7 @@ tonic-prost = "0.14"
 tonic-reflection = { version = "0.14", features = ["server"] }
 tungstenite = "0.30"
 tracing-subscriber = { version = "0.3.20", features = ["registry"] }
-rustls-acme = { version = "0.15", default-features = false, features = ["aws-lc-rs", "webpki-roots"] }
+tokio-rustls-acme = { version = "0.11", default-features = false, features = ["tls-aws-lc-rs", "tls-webpki-roots"] }
 wiremock = "0.6"
 
 [build-dependencies]

@@ -61,6 +61,8 @@ mod client_streaming;
 mod configuration_loading;
 #[path = "focused_api_contracts/configuration_validation.rs"]
 mod configuration_validation;
+#[path = "focused_api_contracts/cron_semantics.rs"]
+mod cron_semantics;
 #[path = "focused_api_contracts/delivery_inputs.rs"]
 mod delivery_inputs;
 #[path = "focused_api_contracts/framework_rejections.rs"]

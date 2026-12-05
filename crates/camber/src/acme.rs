@@ -2,16 +2,16 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rustls_acme::AcmeConfig as RustlsAcmeConfig;
-use rustls_acme::caches::DirCache;
+use tokio_rustls_acme::AcmeConfig as TokioRustlsAcmeConfig;
+use tokio_rustls_acme::caches::DirCache;
 
 use crate::RuntimeError;
 use crate::config::{AcmeBase, Challenge};
 use crate::runtime_state::LifecycleSignals;
 use crate::tls::{H2_ALPN, HTTP1_ALPN, server_config};
 
-/// Re-export `AcmeState` so downstream crates don't need a direct `rustls-acme` dependency.
-pub use rustls_acme::AcmeState;
+/// Re-export `AcmeState` so downstream crates don't need a direct `tokio-rustls-acme` dependency.
+pub use tokio_rustls_acme::AcmeState;
 
 /// Drive an ACME renewal event stream until it ends or a lifecycle signal
 /// fires.
@@ -127,7 +127,7 @@ impl AcmeConfig {
         self.base.validated_domains(Challenge::TlsAlpn01).map(drop)
     }
 
-    /// Build the rustls-acme state, returning the server config and renewal stream.
+    /// Build the tokio-rustls-acme state, returning the server config and renewal stream.
     ///
     /// The domain set is validated first, as [`AcmeConfig::validate`] does.
     ///
@@ -138,12 +138,12 @@ impl AcmeConfig {
     ) -> Result<
         (
             Arc<rustls::ServerConfig>,
-            rustls_acme::AcmeState<std::io::Error>,
+            tokio_rustls_acme::AcmeState<std::io::Error>,
         ),
         RuntimeError,
     > {
         let domains = self.base.validated_domains(Challenge::TlsAlpn01)?;
-        // `RustlsAcmeConfig::new` takes `impl AsRef<str>` and copies each domain
+        // `TokioRustlsAcmeConfig::new` takes `impl AsRef<str>` and copies each domain
         // into its own storage, so the canonical list is handed over by
         // reference.
         let AcmeBase {
@@ -153,7 +153,7 @@ impl AcmeConfig {
             ..
         } = self.base;
 
-        let mut acme_cfg = RustlsAcmeConfig::new(domains.iter())
+        let mut acme_cfg = TokioRustlsAcmeConfig::new(domains.iter())
             .cache(DirCache::new(cache_dir))
             .directory_lets_encrypt(!staging);
 
@@ -168,7 +168,7 @@ impl AcmeConfig {
         let server_config = server_config(
             state.resolver(),
             vec![
-                rustls_acme::acme::ACME_TLS_ALPN_NAME.to_vec(),
+                tokio_rustls_acme::acme::ACME_TLS_ALPN_NAME.to_vec(),
                 H2_ALPN.to_vec(),
                 HTTP1_ALPN.to_vec(),
             ],
