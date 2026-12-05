@@ -246,8 +246,9 @@ impl std::fmt::Debug for Client {
 /// Redirects are not followed by default. A 3xx answer is returned as the
 /// response, with its `Location` header, and nothing is sent to the place it
 /// names. [`redirect_policy`](Self::redirect_policy) lets requests follow a
-/// redirect to the origin they began at, and to no other. The client sends no
-/// `Referer`, keeps no cookies, and adds no credentials.
+/// redirect to the origin they began at, and, under
+/// [`RedirectPolicy::CrossOrigin`], to an allowlist or to any HTTPS origin.
+/// The client sends no `Referer`, keeps no cookies, and adds no credentials.
 ///
 /// Every verb returns a [`ClientResponse`]. A 4xx or 5xx status is a response,
 /// not a failure, and the body is returned as the peer sent it: automatic
@@ -475,6 +476,11 @@ impl Client {
     /// redirect carries the request's headers, credentials included. Camber
     /// checks the address a permitted host resolves to only under an
     /// [`egress_policy`](Self::egress_policy) that restricts addresses.
+    ///
+    /// Under [`RedirectPolicy::CrossOrigin`], a request also follows a redirect
+    /// to the origins its allowance admits: an allowlist, or every HTTPS
+    /// origin. Each change of origin removes credentials and sensitive headers
+    /// for the rest of the call, and HTTPS never redirects to HTTP.
     ///
     /// A followed redirect is one more send under
     /// [`total_timeout`](Self::total_timeout), with its own

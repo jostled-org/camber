@@ -87,6 +87,10 @@ const TERMINAL_ROWS: &[NamedRow<'static>] = &[
         nats_configuration_refusal_redacts_its_source,
     ),
     (
+        "nats websocket url is an admitted configuration refusal",
+        nats_websocket_url_is_an_admitted_configuration_refusal,
+    ),
+    (
         "nats pre admission refusal reaches no later operation",
         nats_pre_admission_refusal_reaches_no_later_operation,
     ),
@@ -412,6 +416,32 @@ fn nats_configuration_refusal_redacts_its_source() -> Row {
         observed.expect_no_instance(IntegrationKind::Nats),
         observed.expect_redacted(&[NATS_PASSWORD]),
     ])
+}
+
+/// A `ws://` URL parses, so connect admits it. The SDK, built without
+/// WebSocket support, then refuses it: one admitted `InvalidConfig` terminal
+/// with a duration and an instance, and the peer sees no connection.
+fn nats_websocket_url_is_an_admitted_configuration_refusal() -> Row {
+    let nats = IntegrationKind::Nats;
+    let invalid = invalid_config(IntegrationOperation::Connect);
+    let peer = NatsPeer::start();
+    let url = peer.url().replacen("nats://", "ws://", 1);
+    let observation = Observation::start();
+    let outcome = runtime::builder().run(move || -> Row {
+        expect_refused(
+            "connect with a ws:// URL",
+            bounded("connect", nats::connect(&url))?,
+            invalid,
+        )
+    });
+    let observed = observation.finish();
+    let verdict = all([
+        clean_run(outcome),
+        observed.expect_terminals(&[failed_as(nats, invalid)]),
+        observed.expect_one_instance(nats),
+        peer.control().expect_no_connection(),
+    ]);
+    peer.finished(ROW_BOUND, verdict)
 }
 
 /// A connect refused at the live-integration limit is one `Busy` terminal
