@@ -174,7 +174,8 @@ fn builder_bounds_refuse_before_io() -> Row {
     let peer = NatsPeer::start();
     let day = Duration::from_secs(24 * 60 * 60);
     let base = nats::builder(&peer.url());
-    let invalid = out_of_range_builders(&base, day + Duration::from_nanos(1));
+    let websocket = peer.url().replacen("nats://", "ws://", 1);
+    let invalid = out_of_range_builders(&base, day + Duration::from_nanos(1), &websocket);
     let boundary = base
         .operation_timeout(day)
         .connect_timeout(day)
@@ -210,8 +211,14 @@ fn builder_bounds_refuse_before_io() -> Row {
 }
 
 /// Every builder bound set just outside its range from `base`, where `over`
-/// is the first duration past the timeout maximum, plus an unparsable URL.
-fn out_of_range_builders(base: &NatsBuilder, over: Duration) -> Box<[(&'static str, NatsBuilder)]> {
+/// is the first duration past the timeout maximum, plus an unparsable URL and
+/// `websocket`, the peer's address over WebSocket, which this build cannot
+/// dial.
+fn out_of_range_builders(
+    base: &NatsBuilder,
+    over: Duration,
+    websocket: &str,
+) -> Box<[(&'static str, NatsBuilder)]> {
     Box::new([
         (
             "zero operation timeout",
@@ -266,6 +273,7 @@ fn out_of_range_builders(base: &NatsBuilder, over: Duration) -> Box<[(&'static s
             base.clone().max_subscriptions(usize::MAX),
         ),
         ("unparsable url", nats::builder("nats://[::1")),
+        ("websocket url", nats::builder(websocket)),
     ])
 }
 

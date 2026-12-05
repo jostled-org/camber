@@ -33,7 +33,9 @@ pub(super) const fn failure(
 /// failure is safe to repeat.
 pub(super) fn connect_failed(error: ConnectError) -> IntegrationError {
     let (kind, retryability) = match error.kind() {
-        ConnectErrorKind::ServerParse => (IntegrationFailure::InvalidConfig, Retryability::Never),
+        ConnectErrorKind::ServerParse | ConnectErrorKind::Configuration => {
+            (IntegrationFailure::InvalidConfig, Retryability::Never)
+        }
         ConnectErrorKind::Authentication | ConnectErrorKind::AuthorizationViolation => {
             (IntegrationFailure::PermissionDenied, Retryability::Never)
         }

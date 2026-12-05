@@ -649,15 +649,15 @@ fn sqs_submitted_timeouts_are_bounded_once() -> Row {
 
 /// Every receive call is one terminal, never one per message: a batch of
 /// three, an empty batch, a batch larger than asked for, a body over the
-/// maximum, and an unreadable answer, which the service may have acted on.
-/// The receive happened each time, so the failures are admitted and record a
-/// duration; nothing is deleted.
+/// maximum, and an unreadable answer, which the service may have acted on and
+/// so is a lost answer. The receive happened each time, so the failures are
+/// admitted and record a duration; nothing is deleted.
 fn sqs_receive_outcomes_settle_once_per_call() -> Row {
     use IntegrationOperation::{Close, Connect, Receive};
     let sqs = IntegrationKind::Sqs;
     let unreadable = (
         Receive,
-        IntegrationFailure::Unavailable,
+        IntegrationFailure::OutcomeUnknown,
         Retryability::OutcomeUnknown,
     );
     let peer = SqsPeer::start();
