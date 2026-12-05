@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0](https://github.com/jostled-org/camber/compare/camber-v0.15.2...camber-v0.16.0) - 2026-12-05
+
+### Other
+
+- pin pedant 0.31.1 and fix its new findings
+- [**breaking**] drop chrono by moving to croner and tokio-rustls-acme
+- *(deps)* update metrics, async-nats, and the lockfile
+
 ## [0.15.2](https://github.com/jostled-org/camber/compare/camber-v0.15.1...camber-v0.15.2) - 2026-10-31
 
 ### Added
