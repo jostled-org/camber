@@ -167,7 +167,9 @@ impl NatsBuilder {
     /// closed, and `Busy` when its integrations are full. None of these
     /// perform I/O, and each is one connect terminal with no instance and no
     /// duration. After admission: `Unavailable`, `PermissionDenied`, or
-    /// `Timeout` from the connect handshake.
+    /// `Timeout` from the connect handshake, and `InvalidConfig` when the SDK
+    /// refuses a `ws://` or `wss://` URL, which this build cannot dial. An
+    /// admitted failure names an instance and records a duration.
     pub async fn connect(self) -> Result<Connection, RuntimeError> {
         let max_in_flight = self.limits.max_in_flight;
         crate::mq::connect::connect(

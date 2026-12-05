@@ -303,10 +303,9 @@ async fn run_cron<F>(
     F: Fn() + Send + 'static,
 {
     loop {
-        // One clock read serves both the occurrence lookup and the delay to it.
-        // `upcoming` resolves against a `now` of its own, so reading the clock a
-        // second time for the delta would make the sleep short by the gap
-        // between the two reads and fire the callback before its own occurrence.
+        // One clock read serves both the occurrence lookup and the delay to it,
+        // so the delay counts from the same instant that `next_after` resolved
+        // the occurrence against.
         let now = SystemTime::now();
         let next = match schedule.next_after(now) {
             Some(next) => next,

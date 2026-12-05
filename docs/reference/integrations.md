@@ -117,7 +117,9 @@ What each result means:
 
 - **Connect** succeeds after the server answered the handshake and the SDK
   flushed the connection. Camber builds the SDK without WebSocket support, so
-  a `ws://` or `wss://` URL returns `InvalidConfig` and dials nothing.
+  a `ws://` or `wss://` URL returns `InvalidConfig` and dials nothing. The SDK
+  refuses that URL after admission, so the
+  [terminal](#nats-telemetry) names an instance and records a duration.
 - **`Connection::ready`** reports the local state now: `Closed` after close,
   `Unavailable` while the SDK is disconnected. It does not promise that the
   next publish succeeds.
@@ -227,11 +229,14 @@ number of queued replies, not their bytes.
 
 Each NATS operation reports one [terminal](#telemetry).
 
-- A refusal before admission records no duration. Configuration errors,
-  `NoRuntime`, `ScopeClosed`, `Busy`, an outbound payload over the maximum,
-  every `Closed` refusal, and an `Unavailable` refusal while disconnected are
-  refusals. A `NoRuntime` or `ScopeClosed` refusal is one `connect` terminal
-  with no instance and the outcome `closed`.
+- A refusal before admission records no duration. Configuration errors that
+  Camber detects, `NoRuntime`, `ScopeClosed`, `Busy`, an outbound payload over
+  the maximum, every `Closed` refusal, and an `Unavailable` refusal while
+  disconnected are refusals. A `NoRuntime` or `ScopeClosed` refusal is one
+  `connect` terminal with no instance and the outcome `closed`.
+- A `ws://` or `wss://` URL is an admitted `connect` failure. The URL parses,
+  so the runtime admits the connection, and then the SDK refuses the scheme.
+  The terminal is `InvalidConfig` with an instance and a duration.
 - A refusal from the SDK's queue is an admitted failure and records a
   duration. So is every failure of an acknowledged publish after admission:
   a registration refusal, such as an ended reply receiver or no reply token
