@@ -1918,17 +1918,50 @@ fn pki_error(what: &'static str) -> impl Fn(rcgen::Error) -> String {
 /// The days an issued leaf stays valid: past the 30-day renewal threshold.
 const ISSUED_DAYS: u32 = 60;
 
-/// A CSR's public key, signed over as it stands.
-struct CsrKey(Vec<u8>);
+/// A CSR's public key, signed over as it stands, under the algorithm its own
+/// curve names.
+struct CsrKey {
+    key: Vec<u8>,
+    algorithm: &'static rcgen::SignatureAlgorithm,
+}
+
+impl CsrKey {
+    /// The key and algorithm of the CSR's subject public key.
+    ///
+    /// The curve is read from the key itself, never assumed: instant-acme
+    /// and rcgen have each changed which curve they generate.
+    fn from_request(
+        request: &x509_parser::certification_request::X509CertificationRequest<'_>,
+    ) -> Result<Self, String> {
+        let spki = &request.certification_request_info.subject_pki;
+        let curve = spki
+            .algorithm
+            .parameters
+            .as_ref()
+            .and_then(|parameters| parameters.as_oid().ok());
+        let algorithm = match curve {
+            Some(oid) if oid == x509_parser::oid_registry::OID_EC_P256 => {
+                &rcgen::PKCS_ECDSA_P256_SHA256
+            }
+            Some(oid) if oid == x509_parser::oid_registry::OID_NIST_EC_P384 => {
+                &rcgen::PKCS_ECDSA_P384_SHA384
+            }
+            other => return Err(format!("csr: unsupported key curve {other:?}")),
+        };
+        Ok(Self {
+            key: AsRef::<[u8]>::as_ref(&spki.subject_public_key).to_vec(),
+            algorithm,
+        })
+    }
+}
 
 impl rcgen::PublicKeyData for CsrKey {
     fn der_bytes(&self) -> &[u8] {
-        &self.0
+        &self.key
     }
 
     fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
-        // instant-acme generates its order key with rcgen's default.
-        &rcgen::PKCS_ECDSA_P256_SHA256
+        self.algorithm
     }
 }
 
@@ -2008,15 +2041,7 @@ impl Pki {
         let (_, request) =
             x509_parser::certification_request::X509CertificationRequest::from_der(csr)
                 .map_err(|error| format!("csr: {error}"))?;
-        let key = CsrKey(
-            AsRef::<[u8]>::as_ref(
-                &request
-                    .certification_request_info
-                    .subject_pki
-                    .subject_public_key,
-            )
-            .to_vec(),
-        );
+        let key = CsrKey::from_request(&request)?;
         let leaf = self.leaf(names, &key)?;
         Ok((
             leaf.der().to_vec(),

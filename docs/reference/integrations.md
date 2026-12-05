@@ -116,7 +116,8 @@ async fn notify() -> Result<(), camber::RuntimeError> {
 What each result means:
 
 - **Connect** succeeds after the server answered the handshake and the SDK
-  flushed the connection.
+  flushed the connection. Camber builds the SDK without WebSocket support, so
+  a `ws://` or `wss://` URL returns `InvalidConfig` and dials nothing.
 - **`Connection::ready`** reports the local state now: `Closed` after close,
   `Unavailable` while the SDK is disconnected. It does not promise that the
   next publish succeeds.
@@ -340,7 +341,9 @@ or a cut before the request reached the transport is `Safe` too, and a waiter
 dropped then leaves no account. For send, receive, and delete, a server
 failure has `OutcomeUnknown` retryability. So do a lost answer, a timeout, and
 a cut after the request reached the transport. Each of the three operations
-can have taken effect, because a receive hides its messages. A dropped waiter
+can have taken effect, because a receive hides its messages. An answer Camber
+cannot read is a lost answer: `OutcomeUnknown`, with `OutcomeUnknown`
+retryability. A dropped waiter
 after submission leaves that unknown outcome in the runtime's report accounts.
 
 A local emulator such as ElasticMQ proves these Camber contracts. It is not
