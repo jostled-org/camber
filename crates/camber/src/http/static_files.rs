@@ -23,7 +23,7 @@ use super::Response;
 use super::boundary::ByteBoundary;
 use super::byte_range::{ByteWindow, RangeSelection, Resolved, unsatisfied_range};
 use super::checked_collect::CheckedCollector;
-use super::encoding::percent_decode_text;
+use super::encoding::{percent_decode_text, percent_escapes_well_formed};
 use super::mock::{BlockingWorkerEdge, BlockingWorkerObserver, StaticFileEvent, StaticFileStep};
 use super::request::Request;
 use crate::RuntimeError;
@@ -70,7 +70,8 @@ pub fn frozen_static_file_limit(max_bytes: usize) -> Result<Option<usize>, Runti
 /// answer `Range` requests, or a dedicated file server or CDN for large
 /// content.
 ///
-/// Answers 404 for a missing path, a path that does not decode, a
+/// Answers 400 for a path with a malformed percent escape. Answers 404 for a
+/// missing path, a path that does not decode to a file name, a
 /// directory-traversal attempt, and anything under the root that is not a
 /// regular file. Content-Type is chosen from the file extension.
 ///
@@ -132,9 +133,10 @@ pub async fn serve_file_unbounded(
 ///
 /// `url_path` is decoded once, segment by segment, before it is confined to
 /// `base_dir`: `%20` names a space, and `%25` names a `%`. `+` stays a `+`. A
-/// segment that does not decode to UTF-8 text, holds a malformed escape, or
-/// decodes to `..` or to a name holding `/`, `\`, or NUL names no file, and the
-/// answer is 404.
+/// path holding a malformed escape (`%zz`, `%4`, a trailing `%`) breaks the URI
+/// grammar, and the answer is 400. A segment that does not decode to UTF-8
+/// text, or decodes to `..` or to a name holding `/`, `\`, or NUL, names no
+/// file, and the answer is 404.
 pub fn static_file(base_dir: &Path, url_path: &str) -> StaticFile {
     StaticFile {
         base_dir: base_dir.into(),
@@ -217,6 +219,14 @@ impl StaticFile {
     pub async fn serve(self) -> Result<Response, RuntimeError> {
         let executor =
             tokio::runtime::Handle::try_current().map_err(|_| RuntimeError::NoRuntime)?;
+        match percent_escapes_well_formed(&self.url_path) {
+            false => Ok(bad_request()),
+            true => self.read_on(&executor).await,
+        }
+    }
+
+    /// Read this file on one of `executor`'s blocking threads.
+    async fn read_on(self, executor: &tokio::runtime::Handle) -> Result<Response, RuntimeError> {
         let worker = StaticFileWorker::owning(self);
         match executor.spawn_blocking(move || worker.answer()).await {
             Ok(answered) => answered,
@@ -592,6 +602,14 @@ fn open_or_warn(canonical: &Path) -> Option<File> {
 /// The answer every request that names no servable file receives.
 fn not_found() -> Response {
     Response::text_raw(404, "not found")
+}
+
+/// The answer to a URL path that breaks the percent-escape grammar.
+///
+/// Judged over the whole path before any segment is decoded, so the answer
+/// does not depend on which segment a reader would have looked at first.
+fn bad_request() -> Response {
+    Response::text_raw(400, "bad request")
 }
 
 /// The content type of a file whose extension is not in [`CONTENT_TYPES`].

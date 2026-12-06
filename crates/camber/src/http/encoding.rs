@@ -44,6 +44,26 @@ pub(super) fn percent_decode_text(input: &str) -> Option<Cow<'_, str>> {
     }
 }
 
+/// Whether every `%` in `input` begins a valid `%XX` escape.
+///
+/// This is the URI grammar's `pct-encoded` rule (RFC 3986, section 2.1), and
+/// nothing about what the decoded bytes mean.
+pub(super) fn percent_escapes_well_formed(input: &str) -> bool {
+    PercentUnits::over(input.as_bytes()).all(|unit| !matches!(unit, PercentUnit::Malformed))
+}
+
+/// Decode one `application/x-www-form-urlencoded` name or value.
+///
+/// The WHATWG URL standard's rule: a literal `+` is a space, each valid escape
+/// names its byte, a malformed escape keeps its `%`, and bytes that are not
+/// UTF-8 decode lossily. `scratch` is reused across calls so a query of many
+/// pairs allocates its working buffer once.
+pub(super) fn form_decode_into(encoded: &str, scratch: &mut Vec<u8>) -> Box<str> {
+    scratch.clear();
+    scratch.extend(PercentUnits::over(encoded.as_bytes()).map(PercentUnit::form));
+    String::from_utf8_lossy(scratch).into()
+}
+
 /// Every escape in `input` decoded, as UTF-8 text, or `None`.
 ///
 /// Decoded bytes that are not UTF-8 name no text, so the conversion error is
@@ -57,8 +77,10 @@ fn strictly_decoded_text(input: &[u8]) -> Option<String> {
 
 /// One step of a percent-encoded input, read left to right.
 enum PercentUnit {
-    /// A literal byte, or the byte one valid `%XX` escape names.
-    Byte(u8),
+    /// A byte written as itself.
+    Literal(u8),
+    /// The byte one valid `%XX` escape names.
+    Escaped(u8),
     /// A `%` that does not begin a valid escape. Only the `%` is consumed.
     Malformed,
 }
@@ -67,7 +89,7 @@ impl PercentUnit {
     /// This step as a byte, with a malformed escape kept as its literal `%`.
     fn lenient(self) -> u8 {
         match self {
-            Self::Byte(byte) => byte,
+            Self::Literal(byte) | Self::Escaped(byte) => byte,
             Self::Malformed => b'%',
         }
     }
@@ -75,8 +97,17 @@ impl PercentUnit {
     /// This step as a byte, or `None` for a malformed escape.
     fn strict(self) -> Option<u8> {
         match self {
-            Self::Byte(byte) => Some(byte),
+            Self::Literal(byte) | Self::Escaped(byte) => Some(byte),
             Self::Malformed => None,
+        }
+    }
+
+    /// This step as a form byte: [`Self::lenient`], except that a literal `+`
+    /// names a space. An escaped `%2B` stays a `+`.
+    fn form(self) -> u8 {
+        match self {
+            Self::Literal(b'+') => b' ',
+            unit => unit.lenient(),
         }
     }
 }
@@ -101,9 +132,9 @@ impl Iterator for PercentUnits<'_> {
     fn next(&mut self) -> Option<PercentUnit> {
         let (unit, rest) = match (self.rest, escaped_byte(self.rest)) {
             ([], _) => return None,
-            ([_, _, _, after @ ..], Some(byte)) => (PercentUnit::Byte(byte), after),
+            ([_, _, _, after @ ..], Some(byte)) => (PercentUnit::Escaped(byte), after),
             ([b'%', tail @ ..], _) => (PercentUnit::Malformed, tail),
-            ([literal, tail @ ..], _) => (PercentUnit::Byte(*literal), tail),
+            ([literal, tail @ ..], _) => (PercentUnit::Literal(*literal), tail),
         };
         self.rest = rest;
         Some(unit)
@@ -119,14 +150,14 @@ fn escaped_byte(input: &[u8]) -> Option<u8> {
 }
 
 /// Decode a percent-encoded hex pair (e.g. `4`, `1` from `%41`) into the byte value.
-pub(super) fn decode_hex_pair(hi: u8, lo: u8) -> Option<u8> {
+fn decode_hex_pair(hi: u8, lo: u8) -> Option<u8> {
     let h = hex_digit(hi)?;
     let l = hex_digit(lo)?;
     Some(h << 4 | l)
 }
 
 /// Convert an ASCII hex digit to its numeric value (0-15).
-pub(super) fn hex_digit(b: u8) -> Option<u8> {
+fn hex_digit(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
         b'a'..=b'f' => Some(b - b'a' + 10),

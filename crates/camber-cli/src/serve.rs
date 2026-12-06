@@ -104,14 +104,14 @@ fn overlay(
     // front of another.
     async move {
         match file.serve().await {
-            Ok(file_resp) if file_resp.status() != 404 => Ok(file_resp),
+            Ok(file_resp) if !local_miss(file_resp.status()) => Ok(file_resp),
             Ok(_) => overlay_fallback(&site, proxy_fut).await,
             // The overlay still falls back, but a refused file is a
             // configuration answer — a crossed `ByteBoundary::StaticFile`
             // or a file that opened and then failed to read — and it reaches
             // the operator rather than vanishing behind an upstream response.
-            // A root or path that does not resolve answers 404 above, so it
-            // falls back without this event.
+            // A root or path that names no local file is a local miss above,
+            // so it falls back without this event.
             Err(error) => {
                 camber::tracing::warn!(
                     %file_path,
@@ -122,6 +122,15 @@ fn overlay(
             }
         }
     }
+}
+
+/// Whether a static-file status means the local tree names no file here.
+///
+/// 404 is a path with no servable file. 400 is a path whose percent escapes
+/// are malformed. Neither is the upstream's answer: the upstream owns the URL
+/// space and may accept a path the file server refuses, so both fall back.
+fn local_miss(status: u16) -> bool {
+    matches!(status, 400 | 404)
 }
 
 /// The URL path one overlay request names under the site's root.
