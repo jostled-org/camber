@@ -6,4 +6,4 @@
 2de7d6da2a1354efdadb2e25ee57de511a2b22c0250aeba11802105ba142c6f5  crates/camber-build/Cargo.toml
 42a499bb531afe5ed87446e005ed6c8bc5a7494d7efd39de382922ada5a50745  crates/camber-cli/Cargo.toml
 a220e210ff0bb790a227b60c8221f6504e18487a6b912f1488242f3e66051e21  crates/camber-macros/Cargo.toml
-44483fc40f4e37942fdb91e80892720c7740786f86c490e4772d0b5973f52c95  crates/camber/Cargo.toml
+86628956b9c71742bd5d2cc3be7c16d2af75480d073b294d65ebecfaa85241b6  crates/camber/Cargo.toml
