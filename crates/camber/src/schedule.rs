@@ -52,8 +52,9 @@ impl ScheduleHandle {
 /// The closure is synchronous and runs inline on a Tokio worker. It has no
 /// await point, so it cannot observe the root scope closing: a slow closure
 /// holds its worker until it returns, and a closure still running at the
-/// `shutdown_timeout` escalation boundary makes `runtime::run` return
-/// `RuntimeError::ScopeDrainTimeout`.
+/// `shutdown_timeout` escalation boundary makes `runtime::run` return a
+/// `RuntimeError::Lifecycle` that holds a root-scope
+/// `LifecycleFailureKind::ScopeDrainTimeout`.
 ///
 /// # Errors
 ///
@@ -86,9 +87,10 @@ where
 /// during a cooperative drain. What differs is only what happens to the body at
 /// the escalation boundary: an async body is a Tokio task the drain can abort,
 /// so it is dropped mid-await rather than left running. `runtime::run` returns
-/// [`RuntimeError::ScopeDrainTimeout`] either way — being outstanding at the
-/// boundary is what produces that result, not being unstoppable. Keep the body
-/// short in either form.
+/// a [`RuntimeError::Lifecycle`] that holds a root-scope
+/// [`LifecycleFailureKind::ScopeDrainTimeout`](crate::LifecycleFailureKind::ScopeDrainTimeout)
+/// either way — being outstanding at the boundary is what produces that result,
+/// not being unstoppable. Keep the body short in either form.
 ///
 /// # Errors
 ///
@@ -148,12 +150,19 @@ where
 /// The closure runs on the Tokio runtime. Respects graceful shutdown.
 /// Note: `trigger()` on the returned handle is a no-op for cron schedules.
 ///
+/// The wall clock decides when an occurrence is due, and each occurrence runs
+/// at most once. If the wall clock steps back, the closure waits until the
+/// wall clock reaches the occurrence. If it steps forward, the pending
+/// occurrence runs late, and the later occurrences that the step passed over
+/// do not run.
+///
 /// The closure is synchronous and runs inline on a Tokio worker. It has no
 /// await point, so it cannot observe the root scope closing: a slow closure
 /// holds its worker until it returns, and a closure still running at the
-/// `shutdown_timeout` escalation boundary makes `runtime::run` return
-/// `RuntimeError::ScopeDrainTimeout`. Keep the body short, or hand long work
-/// to something that can stop at an await point.
+/// `shutdown_timeout` escalation boundary makes `runtime::run` return a
+/// `RuntimeError::Lifecycle` that holds a root-scope
+/// `LifecycleFailureKind::ScopeDrainTimeout`. Keep the body short, or hand
+/// long work to something that can stop at an await point.
 ///
 /// # Errors
 ///
@@ -172,13 +181,31 @@ pub fn cron<F>(expr: &str, f: F) -> Result<ScheduleHandle, RuntimeError>
 where
     F: Fn() + Send + 'static,
 {
+    cron_on_clock(expr, SystemTime::now, f)
+}
+
+/// `cron`, with the wall clock it reads supplied.
+///
+/// `cron` passes `SystemTime::now`. The doc-hidden test seam passes a clock it
+/// can step, which is the only way a test can move the wall clock under a live
+/// loop. The parse, the exhaustion check, the admission, and the loop are the
+/// same for both.
+pub(crate) fn cron_on_clock<C, F>(
+    expr: &str,
+    clock: C,
+    f: F,
+) -> Result<ScheduleHandle, RuntimeError>
+where
+    C: Fn() -> SystemTime + Send + Sync + 'static,
+    F: Fn() + Send + 'static,
+{
     let schedule = CronSchedule::parse(expr)?;
-    reject_exhausted(&schedule)?;
+    reject_exhausted(&schedule, clock())?;
 
     let trigger = Arc::new(tokio::sync::Notify::new());
     let (handle, cancelled) = ScheduleHandle::paired(&trigger);
     crate::task::admit_signalled_loop(move |signals| {
-        run_cron(cancelled, signals, trigger, schedule, f)
+        run_cron(cancelled, signals, trigger, schedule, clock, f)
     })?;
     Ok(handle)
 }
@@ -285,6 +312,16 @@ async fn run_interval_async<F, Fut>(
 /// occurrence — up to a month — while the root scope retained its handle,
 /// closure and cancel flag for the whole window.
 ///
+/// The wall clock decides when an occurrence is due; Tokio's monotonic timer
+/// only decides when to look again. A wall clock that steps back during a sleep
+/// leaves the occurrence still ahead when the sleep ends, so the loop sleeps
+/// again for what is left rather than running early (see
+/// `wait_for_occurrence`). The lookup after a run starts from the occurrence
+/// that ran when the wall clock is behind it, so a step back can never make the
+/// loop choose that occurrence again. A step forward makes the pending run
+/// late, and the next lookup starts from the new wall clock, so the loop skips
+/// each later occurrence that the step passed over.
+///
 /// A cron expression can name a finite set — a 7-field form pinned to a year is
 /// the ordinary case. One already exhausted is refused by `reject_exhausted`
 /// before any loop is built; one still ahead of now runs out here instead, and
@@ -293,21 +330,24 @@ async fn run_interval_async<F, Fut>(
 /// again. Falling out silently is indistinguishable from a schedule that is
 /// merely idle, so the exhausted source is reported, exactly as
 /// `acme::report_event` reports an exhausted renewal stream.
-async fn run_cron<F>(
+async fn run_cron<C, F>(
     cancel: Arc<AtomicBool>,
     signals: LifecycleSignals,
     trigger: Arc<tokio::sync::Notify>,
     schedule: CronSchedule,
+    clock: C,
     f: F,
 ) where
+    C: Fn() -> SystemTime,
     F: Fn() + Send + 'static,
 {
+    let mut last_run = None;
     loop {
-        // One clock read serves both the occurrence lookup and the delay to it,
-        // so the delay counts from the same instant that `next_after` resolved
-        // the occurrence against.
-        let now = SystemTime::now();
-        let next = match schedule.next_after(now) {
+        // One clock read serves both the occurrence lookup and the first delay
+        // to it, so that delay counts from the same instant that `next_after`
+        // resolved the occurrence against.
+        let now = clock();
+        let next = match schedule.next_after(lookup_floor(now, last_run)) {
             Some(next) => next,
             None => {
                 // The expression is the only thing that says which schedule
@@ -321,14 +361,66 @@ async fn run_cron<F>(
                 break;
             }
         };
-        let until = next.duration_since(now).unwrap_or(Duration::ZERO);
 
-        let due = tokio::time::sleep(until);
-        match next_wake(due, &trigger, &cancel, &signals).await {
+        match wait_for_occurrence(next, now, &clock, &trigger, &cancel, &signals).await {
             None => break,
-            Some(Wake::Due) => f(),
+            Some(Wake::Due) => {
+                f();
+                last_run = Some(next);
+            }
             Some(Wake::Triggered) => {}
         }
+    }
+}
+
+/// The instant the next occurrence must come strictly after: `now`, or the
+/// occurrence that last ran when the wall clock has stepped back behind it.
+fn lookup_floor(now: SystemTime, last_run: Option<SystemTime>) -> SystemTime {
+    match last_run {
+        Some(last_run) => now.max(last_run),
+        None => now,
+    }
+}
+
+/// Sleep until the wall clock reaches `occurrence`, or `None` once the loop
+/// must stop.
+///
+/// Every sleep races the trigger, the cancel flag, and the lifecycle signals
+/// through `next_wake`, the first and each later one alike. A due wake reads the
+/// wall clock again and returns `Wake::Due` only when the occurrence is reached;
+/// while the wall clock is still behind it, the loop sleeps again for the gap
+/// that is left.
+async fn wait_for_occurrence<C>(
+    occurrence: SystemTime,
+    now: SystemTime,
+    clock: &C,
+    trigger: &tokio::sync::Notify,
+    cancel: &AtomicBool,
+    signals: &LifecycleSignals,
+) -> Option<Wake>
+where
+    C: Fn() -> SystemTime,
+{
+    let mut gap = wall_gap(occurrence, now);
+    loop {
+        match next_wake(tokio::time::sleep(gap), trigger, cancel, signals).await {
+            Some(Wake::Due) => {}
+            other => return other,
+        }
+        gap = wall_gap(occurrence, clock());
+        if gap.is_zero() {
+            return Some(Wake::Due);
+        }
+    }
+}
+
+/// How much wall-clock time is left from `now` to `occurrence`: zero once the
+/// occurrence is due.
+fn wall_gap(occurrence: SystemTime, now: SystemTime) -> Duration {
+    match occurrence.duration_since(now) {
+        Ok(gap) => gap,
+        // `now` is already past the occurrence, so nothing is left to wait.
+        Err(_) => Duration::ZERO,
     }
 }
 
@@ -338,8 +430,8 @@ async fn run_cron<F>(
 /// built. Without it a past-pinned expression parses, claims a scope child, and
 /// hands back a live handle for a loop whose first iteration finds nothing and
 /// stops — the same shape `validate_interval` refuses for a zero interval.
-fn reject_exhausted(schedule: &CronSchedule) -> Result<(), RuntimeError> {
-    match schedule.next_after(SystemTime::now()) {
+fn reject_exhausted(schedule: &CronSchedule, now: SystemTime) -> Result<(), RuntimeError> {
+    match schedule.next_after(now) {
         Some(_) => Ok(()),
         None => Err(RuntimeError::Schedule(
             format!(

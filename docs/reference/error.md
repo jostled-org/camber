@@ -13,7 +13,7 @@ The variants cluster into a few stable buckets:
 - service resource admission: `Turn(TurnRefused)`
 - configured service deadlines: `DeadlineExceeded(DeadlineBoundary)`
 - configured byte maximums: `LimitExceeded(ByteBoundary)`
-- runtime context and task lifecycle: `NoRuntime`, `ScopeClosed`, `ScopeDrainTimeout`, `Lifecycle`
+- runtime context and task lifecycle: `NoRuntime`, `ScopeClosed`, `Lifecycle`
 - request and API misuse: `BadRequest`, `InvalidArgument`
 - unparseable request payloads: `MalformedBody`, `Multipart`
 - request payloads Camber refused to keep reading: `RequestBodyLimit`, `RequestBodyUnreadable`
@@ -32,7 +32,7 @@ The exact enum is documented in rustdoc. The useful public rule is that Camber k
 
 - `NoRuntime` — the call was made with no runtime context established. Nothing was spawned. A handle returned before a runtime exists yields this on `join`/`.await`.
 - `ScopeClosed` — a runtime exists, but its root scope has already closed to admission: the `run` closure returned, or shutdown was requested. Nothing was spawned. This is the defined disposition of a spawn inside the shutdown window, not a fault. In a handler it maps to `503`, not `500` — see [Handler Behavior](#handler-behavior).
-- `ScopeDrainTimeout(n)` — the graceful drain expired with `n` children that had not exited on their own. `n` counts children that failed to exit cooperatively, not children still running when the entry point returned. It reaches a caller inside a `Lifecycle` aggregate rather than on its own.
+- a drain timeout — the graceful drain expired with `outstanding` children that had not exited on their own. `outstanding` counts children that failed to exit cooperatively, not children still running when the entry point returned. It reaches a caller only as a root-scope `LifecycleFailureKind::ScopeDrainTimeout { outstanding }` entry inside a `Lifecycle` aggregate.
 
 `NoRuntime` and `ScopeClosed` are distinct so a caller can tell "no runtime at all" from "too late".
 
@@ -167,6 +167,8 @@ A handler error is not converted where it is raised. `IntoResponse` and
 
 The `500` body is fixed, and so is each parse refusal's. Your error's text and its whole source chain go to the operator log, never to the peer. The chain stops at an `IntegrationError`: the log records its redacted account and not the third-party source below it. `Integration` always answers `500` as an internal-service refusal, including from a middleware frame, and the rejection mapper never receives its source. A parser names which part of the grammar failed; that account is operator detail, so the peer reads fixed text instead.
 
+A handler panic is not a `RuntimeError`, and this boundary never sees it. The peer gets no answer, and the server keeps serving. See [Handler panics](http.md#handler-panics).
+
 The same boundary answers a middleware frame that fails. `use_middleware` accepts a frame resolving to `Response` or to `Result<Response, RuntimeError>`, and the failing frame is classified where it failed rather than becoming a response nothing can classify.
 
 `ScopeClosed` is not a server fault. A spawn refused inside the shutdown window is an orderly drain, and `503` is the status a load balancer reads as "drain this instance". `500` is the one it reads as "this instance is broken". `NoRuntime` keeps its `500` because that one is a genuine misconfiguration of the server.
@@ -283,13 +285,6 @@ Two request boundaries reach a served peer today:
   production, and it ends at the committed head: response-body time belongs to
   the selected download `TransferBudget`, not to the request. Classified as
   `RequestTimeout`, answered `408`, with the same unread-payload disposition.
-
-One client boundary is kept for consumers that match or record it:
-
-- `ClientRetry` — no outbound call returns it now. An operation that outlives
-  its `total_timeout` returns
-  `RuntimeError::Client(ClientError::Timeout(ClientTimeout::Operation))`. The
-  member and its `client_retry` label stay.
 
 ## Outbound Client Failures
 

@@ -205,7 +205,8 @@ pub(super) enum RouteClass {
     /// Streaming multipart — the route coordinator owns a bounded session over
     /// the incoming body and hands its handler one access handle.
     StreamingMultipart(StreamingMultipartTarget),
-    /// Head-only route (WebSocket, SSE) — dispatch from request metadata, skip body collection.
+    /// Head-only route (WebSocket, blocking SSE, a proxy route asked to upgrade) —
+    /// dispatch from request metadata, skip body collection.
     HeadOnly,
     /// The routing stage already decided the answer.
     ///

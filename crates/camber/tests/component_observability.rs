@@ -25,6 +25,8 @@ pub mod untrusted_tls;
 
 #[path = "component_observability/completion_facts.rs"]
 mod completion_facts;
+#[path = "component_observability/compressed_rejections.rs"]
+mod compressed_rejections;
 #[cfg(feature = "profiling")]
 #[path = "component_observability/cpu_profiling.rs"]
 mod cpu_profiling;

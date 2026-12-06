@@ -203,14 +203,8 @@ fn aggregate_owners() -> [(LifecycleParticipant, &'static str, &'static str); 5]
 /// One row per closed variant. `kind_name` is the wildcard-free matcher the
 /// suite already owns, so a variant added later fails to compile there rather
 /// than being silently skipped here.
-fn aggregate_failure_kinds() -> [(LifecycleFailureKind, &'static str, &'static str); 7] {
+fn aggregate_failure_kinds() -> [(LifecycleFailureKind, &'static str, &'static str); 4] {
     [
-        (
-            LifecycleFailureKind::DeadlineExceeded(DeadlineBoundary::RequestTotal),
-            "deadline",
-            "deadline exceeded: request_total",
-        ),
-        (LifecycleFailureKind::Cancelled, "cancelled", "cancelled"),
         (
             LifecycleFailureKind::TaskPanicked(Arc::from("boom")),
             "panicked",
@@ -229,11 +223,6 @@ fn aggregate_failure_kinds() -> [(LifecycleFailureKind, &'static str, &'static s
             )),
             "resource",
             "resource cache",
-        ),
-        (
-            LifecycleFailureKind::JoinLost(Arc::from("worker")),
-            "join-lost",
-            "join lost: worker",
         ),
         (
             LifecycleFailureKind::Operation(Arc::new(RuntimeError::Cancelled)),
@@ -329,7 +318,7 @@ fn assert_direct_aggregate_names_every_owner() {
         log.record(
             participant,
             LifecyclePhase::GracefulDrain,
-            LifecycleFailureKind::Cancelled,
+            LifecycleFailureKind::Operation(Arc::new(RuntimeError::Cancelled)),
         );
     }
     let failures = frozen(log);
@@ -390,7 +379,7 @@ fn assert_every_failure_kind_renders_its_words() {
         let mut log = camber::__private::LifecycleFailureLog::new();
         log.record(
             LifecycleParticipant::RootScope,
-            LifecyclePhase::Finalize,
+            LifecyclePhase::GracefulDrain,
             kind,
         );
         let line = frozen(log).to_string();

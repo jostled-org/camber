@@ -2,7 +2,9 @@
 
 #[cfg(feature = "dns01")]
 use crate::integration_lifecycle::CleanupRegister;
-use crate::integration_lifecycle::{IntegrationAccess, IntegrationEntryObserver, OperationWaiter};
+use crate::integration_lifecycle::{
+    AdmittedOperation, IntegrationAccess, IntegrationEntryObserver, OperationWaiter,
+};
 use crate::{IntegrationError, IntegrationKind, IntegrationOperation, RuntimeError};
 use std::future::Future;
 
@@ -108,6 +110,20 @@ impl IntegrationProbeHandle {
         self.access.run(PROBE_OPERATION, work)
     }
 
+    /// Admit one operation of this integration before its work exists.
+    ///
+    /// The returned operation is the production admitted operation: its
+    /// `submit` launches the work, and dropping it unsubmitted ends it.
+    ///
+    /// # Errors
+    ///
+    /// The entry's refusal: `Closed` or `Busy`.
+    pub fn admit_operation(&self) -> Result<ProbeOperation, RuntimeError> {
+        self.access
+            .admit(PROBE_OPERATION)
+            .map(|admitted| ProbeOperation { admitted })
+    }
+
     /// Admit the work `build` makes as one retained operation of this
     /// integration, which keeps a cleanup register as a DNS-01 order does.
     ///
@@ -132,6 +148,29 @@ impl IntegrationProbeHandle {
     /// Request close and resolve with the entry's one fixed close result.
     pub fn close(&self) -> impl Future<Output = Result<(), RuntimeError>> + Send + 'static + use<> {
         self.access.close()
+    }
+}
+
+/// One admitted probe operation whose work is not yet submitted.
+///
+/// Every call is the production admitted operation's own. Dropping it
+/// unsubmitted is that operation's own drop.
+#[doc(hidden)]
+pub struct ProbeOperation {
+    admitted: AdmittedOperation,
+}
+
+impl ProbeOperation {
+    /// Submit `work` as a root-scope child of the entry's runtime.
+    ///
+    /// # Errors
+    ///
+    /// The root scope's `ScopeClosed` once its admission has closed.
+    pub fn submit<W>(self, work: W) -> Result<OperationWaiter<()>, RuntimeError>
+    where
+        W: Future<Output = Result<(), IntegrationError>> + Send + 'static,
+    {
+        self.admitted.submit(work)
     }
 }
 

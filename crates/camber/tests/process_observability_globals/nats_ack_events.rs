@@ -19,9 +19,9 @@ use crate::integration_events::{
 use crate::integration_rows::{
     INVALID_NATS_SUBJECT, ROW_BOUND, Refusal, Row, all, busy, cancelled, clean_run, closed, expect,
     expect_aggregate, expect_eq, expect_failed_run, expect_ok, expect_polled_pending,
-    expect_refused, expect_scope_closed, expired, invalid_config, limit_exceeded, observed_verdict,
-    refusal, refused as refusal_of, rejected, row_bounded, run_observing, settled, unavailable,
-    unknown,
+    expect_refused, expect_scope_closed, expect_unrendered, expired, invalid_config,
+    limit_exceeded, observed_verdict, refusal, refused as refusal_of, rejected, row_bounded,
+    run_observing, settled, unavailable, unknown,
 };
 use crate::nats_ack_rows::{
     CorrelatedAnswer, FORCED_GRACE, HeldPublish, STREAM, SUBJECT, ack, ack_probe, acknowledge,
@@ -792,7 +792,7 @@ pub(crate) fn nats_acknowledged_redacts_dynamic_values() -> Row {
             observed.expect_redacted(&markers),
             expect_samples_redacted(&observed, &markers),
             expect_unrendered("the builder", &rendered_builder, &[PASSWORD_MARKER]),
-            expect_server_list_redacted(),
+            expect_comma_password_redacted(),
             all(errors
                 .iter()
                 .map(|error| expect_error_redacted(error, &markers))),
@@ -835,38 +835,18 @@ async fn marked_publishes(
     Ok((inbox, errors.into_boxed_slice()))
 }
 
-/// Fail the row if `rendered` repeats any of `markers`.
-fn expect_unrendered(what: &str, rendered: &str, markers: &[&str]) -> Row {
-    let leaked: Vec<&str> = markers
-        .iter()
-        .copied()
-        .filter(|marker| rendered.contains(marker))
-        .collect();
-    expect_eq(
-        &format!("markers {what} rendered: {rendered}"),
-        leaked,
-        Vec::<&str>::new(),
-    )
-}
-
-/// A builder over several servers renders every host but no credential,
-/// with or without a scheme or a path.
-fn expect_server_list_redacted() -> Row {
-    let url = format!(
-        "tls://camber:{PASSWORD_MARKER}@nats-a:4222,nats-b:4222,camber:{PASSWORD_MARKER}@nats-c:4222/x"
-    );
+/// The SDK reads the whole URL as one server address, so a comma inside the
+/// password splits nothing: the builder renders the host but neither the
+/// user nor any byte of the password.
+fn expect_comma_password_redacted() -> Row {
+    let user = "nats-user-mark-c41a";
+    let url = format!("tls://{user}:{PASSWORD_MARKER},tail@nats-a:4222/x");
     let rendered = format!("{:?}", nats::builder(&url));
     all([
-        expect_unrendered("a server list", &rendered, &[PASSWORD_MARKER]),
+        expect_unrendered("a comma password", &rendered, &[user, PASSWORD_MARKER]),
         expect(
-            &format!("a server list rendered every host: {rendered}"),
-            [
-                "tls://<redacted>@nats-a:4222",
-                ",nats-b:4222,",
-                "<redacted>@nats-c:4222/x",
-            ]
-            .iter()
-            .all(|host| rendered.contains(host)),
+            &format!("a comma password rendered its host: {rendered}"),
+            rendered.contains("url: \"tls://<redacted>@nats-a:4222/x\""),
         ),
     ])
 }

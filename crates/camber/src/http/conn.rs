@@ -62,7 +62,7 @@ fn connection_service(
 ) -> impl hyper::service::Service<
     hyper::Request<hyper::body::Incoming>,
     Response = hyper::Response<GuardedBody>,
-    Error = std::convert::Infallible,
+    Error = HandlerPanicked,
     Future: Send + 'static,
 > + use<> {
     let ConnectionState {
@@ -1011,6 +1011,14 @@ where
 /// The request method is read before the request is consumed, because a `HEAD`
 /// gets a response Hyper never writes a body for, and this is the last place
 /// that fact is still available to the body that has to know it.
+///
+/// A handler panic is caught here and ends this request alone, on both
+/// protocol versions. HTTP/2 already polls this future in a task of its own,
+/// but HTTP/1 polls it inside the connection task, and an unwind there would
+/// reach the supervisor as a fault in a task it owns. The guard drops on the
+/// live connection, so the signal resolves `StreamReset`; the error then makes
+/// Hyper close the HTTP/1 connection or reset the HTTP/2 stream rather than
+/// answer.
 async fn serve_request(
     request: hyper::Request<hyper::body::Incoming>,
     router: &ServerDispatch,
@@ -1018,7 +1026,7 @@ async fn serve_request(
     remote_addr: Option<std::net::IpAddr>,
     lifecycle: &ConnectionLifecycle,
     liveness: Arc<ConnectionLiveness>,
-) -> Result<hyper::Response<GuardedBody>, std::convert::Infallible> {
+) -> Result<hyper::Response<GuardedBody>, HandlerPanicked> {
     let bodyless_request = request.method() == hyper::Method::HEAD;
     // The one place a request becomes a child of this connection. Recorded
     // passively at both ends, so the ownership record shows the request nested
@@ -1050,7 +1058,7 @@ async fn serve_request(
         Arc::clone(&account),
         lifecycle.stop(),
     ));
-    let response = handle_request(
+    let handled = crate::task::catch_panic_async(handle_request(
         request,
         router,
         ctx,
@@ -1058,11 +1066,25 @@ async fn serve_request(
         lifecycle,
         lifetime,
         &account,
-    )
-    .await?;
+    ))
+    .await;
     drop(owner);
-    Ok(GuardedBody::attach(response, guard, bodyless_request))
+    match handled {
+        Ok(Ok(response)) => Ok(GuardedBody::attach(response, guard, bodyless_request)),
+        Err(panic) => {
+            tracing::error!(error = %panic, "HTTP handler panicked");
+            Err(HandlerPanicked)
+        }
+    }
 }
+
+/// The answer Hyper gets for a request whose handler panicked.
+///
+/// It carries no payload: `serve_request` records the panic where it caught
+/// it. This value only tells Hyper to end the request without a response.
+#[derive(Debug, thiserror::Error)]
+#[error("HTTP handler panicked")]
+struct HandlerPanicked;
 
 fn connection_builder(
     header_timeout: std::time::Duration,
@@ -1081,6 +1103,8 @@ fn log_connection_result(result: ConnectionResult, phase: ConnectionPhase) {
     match (result, phase) {
         (Ok(()), _) => {}
         (Err(ref error), _) if is_benign_hyper_error(&**error) => {}
+        // Recorded at ERROR, with its payload, where the panic was caught.
+        (Err(ref error), _) if error_source::<HandlerPanicked>(&**error).is_some() => {}
         (Err(error), ConnectionPhase::Draining) => {
             tracing::warn!("connection error during shutdown: {error}");
         }
@@ -1089,12 +1113,13 @@ fn log_connection_result(result: ConnectionResult, phase: ConnectionPhase) {
 }
 
 fn is_benign_hyper_error(err: &(dyn std::error::Error + 'static)) -> bool {
-    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(err);
-    while let Some(e) = source {
-        match e.downcast_ref::<std::io::Error>() {
-            Some(io_err) => return crate::error::is_benign_io(io_err),
-            None => source = e.source(),
-        }
-    }
-    false
+    error_source::<std::io::Error>(err).is_some_and(crate::error::is_benign_io)
+}
+
+/// The first error of type `T` in `err`'s source chain, `err` itself included.
+fn error_source<'a, T>(err: &'a (dyn std::error::Error + 'static)) -> Option<&'a T>
+where
+    T: std::error::Error + 'static,
+{
+    std::iter::successors(Some(err), |error| error.source()).find_map(|error| error.downcast_ref())
 }

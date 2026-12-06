@@ -420,7 +420,7 @@ impl DirectBridge<'_> {
         } = self;
         let stopped = next_control(control);
         let unreceived = receive_owner_left(receive_owner, send_owners);
-        let received = inbound.run();
+        let received = inbound.run(send_owners);
         let written = outbound.run();
         tokio::pin!(stopped, unreceived, received, written);
         tokio::select! {
@@ -550,12 +550,8 @@ impl DirectBridge<'_> {
 /// to answer for: the coordinator releases both of them at the endpoint close,
 /// and by then this connection's cause is fixed and no race is running.
 ///
-/// A receive owner that left ends the connection, but only while the
-/// application could still be sending into it. When the last send handle has
-/// gone in the same moment, the application let the whole connection go rather
-/// than one half of it, and what it is owed then is the drain its admitted
-/// frames were promised. So this source stands down and lets the write side
-/// answer `SendersDropped` — the same event, seen from the side that still owes
+/// What the departure ends is [`ReceiveLoss::of`]'s to decide. A whole release
+/// stands this source down — the same event, seen from the side that still owes
 /// something. Standing down cannot stall the bridge: a send queue with no
 /// senders left is exactly what makes that write side answer.
 async fn receive_owner_left(
@@ -566,9 +562,35 @@ async fn receive_owner_left(
         Some(owner) => owner.closed().await,
         None => return std::future::pending().await,
     }
-    match send_owners.upgrade() {
-        Some(_) => {}
-        None => std::future::pending().await,
+    match ReceiveLoss::of(send_owners) {
+        ReceiveLoss::HalfReleased => {}
+        ReceiveLoss::WholeReleased => std::future::pending().await,
+    }
+}
+
+/// What the application let go of, once its receive owner is gone.
+///
+/// The one decision every place that finds the receive queue closed reads.
+/// Two places find it: the coordinator's watch on the queue, and the inbound
+/// pump when a peer frame cannot be placed. A decision spelled at only one of
+/// them lets the other end the connection for a release it did not weigh.
+enum ReceiveLoss {
+    /// A send handle is still live. The application let go of the receive half
+    /// alone, which ends the connection as `ReceiverDropped`.
+    HalfReleased,
+    /// No send handle is left. The application let the whole connection go, and
+    /// what it is owed is the drain its admitted frames were promised. The
+    /// write side answers that, as `SendersDropped`, once it has written them.
+    WholeReleased,
+}
+
+impl ReceiveLoss {
+    /// Weigh a receive owner's departure against the send handles still live.
+    fn of(send_owners: &tokio::sync::mpsc::WeakSender<WsMessage>) -> Self {
+        match send_owners.upgrade() {
+            Some(_) => Self::HalfReleased,
+            None => Self::WholeReleased,
+        }
     }
 }
 
@@ -647,9 +669,14 @@ impl InboundPump<'_> {
     }
 
     /// Read peer frames until this direction has a reason to stop.
-    async fn run(&mut self) -> WsCloseCause {
+    ///
+    /// `send_owners` is read only to weigh a receive queue found closed.
+    async fn run(
+        &mut self,
+        send_owners: &tokio::sync::mpsc::WeakSender<WsMessage>,
+    ) -> WsCloseCause {
         loop {
-            match self.step().await {
+            match self.step(send_owners).await {
                 ControlFlow::Continue(()) => {}
                 ControlFlow::Break(cause) => return cause,
             }
@@ -663,7 +690,10 @@ impl InboundPump<'_> {
     /// transport that failed are three answers to the same read, and a
     /// checkpoint that only held the first two would let a case stage one of
     /// them against a second terminal event and not the others.
-    async fn step(&mut self) -> ControlFlow<WsCloseCause> {
+    async fn step(
+        &mut self,
+        send_owners: &tokio::sync::mpsc::WeakSender<WsMessage>,
+    ) -> ControlFlow<WsCloseCause> {
         use futures_util::StreamExt;
         let arrived = self.source.next().await;
         LifecycleScript::pause_at_direction(
@@ -677,7 +707,7 @@ impl InboundPump<'_> {
         };
         match frame.is_close() {
             true => ControlFlow::Break(WsCloseCause::PeerClosed),
-            false => self.admit(frame).await,
+            false => self.admit(frame, send_owners).await,
         }
     }
 
@@ -693,18 +723,29 @@ impl InboundPump<'_> {
     /// the promise a receive owner holds starts at the queue, not at the wire.
     /// The outbound direction owes the opposite promise, and holds a `pending`
     /// frame to keep it.
-    async fn admit(&self, frame: WsFrameMessage) -> ControlFlow<WsCloseCause> {
+    ///
+    /// A queue with no receive owner left places nothing, and what that ends is
+    /// [`ReceiveLoss::of`]'s to decide, exactly as it is for the coordinator's
+    /// own watch on that queue. A receive half let go alone ends the
+    /// connection. A whole connection let go does not: the frame is discarded,
+    /// and this direction reads on while the write side drains what the
+    /// application admitted.
+    async fn admit(
+        &self,
+        frame: WsFrameMessage,
+        send_owners: &tokio::sync::mpsc::WeakSender<WsMessage>,
+    ) -> ControlFlow<WsCloseCause> {
         let message = match super::super::websocket::from_frame(frame) {
             Some(message) => message,
             None => return ControlFlow::Continue(()),
         };
         let admitted = match &self.frames {
             Some(frames) => frames.send(message).await,
-            None => return ControlFlow::Break(WsCloseCause::ReceiverDropped),
+            None => return unplaced(send_owners),
         };
         match admitted {
             Ok(()) => {}
-            Err(_) => return ControlFlow::Break(WsCloseCause::ReceiverDropped),
+            Err(_) => return unplaced(send_owners),
         }
         LifecycleScript::count_ws_inbound_admitted(self.script);
         LifecycleScript::pause_at_direction(
@@ -713,6 +754,14 @@ impl InboundPump<'_> {
         )
         .await;
         ControlFlow::Continue(())
+    }
+}
+
+/// What a peer frame the receive queue would not take does to its direction.
+fn unplaced(send_owners: &tokio::sync::mpsc::WeakSender<WsMessage>) -> ControlFlow<WsCloseCause> {
+    match ReceiveLoss::of(send_owners) {
+        ReceiveLoss::HalfReleased => ControlFlow::Break(WsCloseCause::ReceiverDropped),
+        ReceiveLoss::WholeReleased => ControlFlow::Continue(()),
     }
 }
 

@@ -225,7 +225,11 @@ impl RuntimeBuilder {
         self
     }
 
-    /// Enable tracing subscriber setup for the runtime.
+    /// Emit a `request completed` INFO event through `tracing` for each
+    /// request that a server in this runtime completes.
+    ///
+    /// This flag installs no subscriber. Without one, the events go nowhere.
+    /// To install one, call [`init_logging`](crate::logging::init_logging).
     pub fn with_tracing(mut self) -> Self {
         self.config.tracing_enabled = true;
         self
@@ -245,7 +249,10 @@ impl RuntimeBuilder {
     }
 
     /// Set the OTLP exporter endpoint for OpenTelemetry span export.
-    /// Default OTLP gRPC endpoint: `http://localhost:4317`.
+    ///
+    /// Camber has no default endpoint: without this call, the runtime installs
+    /// no exporter. A local collector usually receives OTLP over gRPC at
+    /// `http://localhost:4317`.
     #[cfg(feature = "otel")]
     pub fn otel_endpoint(mut self, url: &str) -> Self {
         self.otel_endpoint = Some(Box::from(url));

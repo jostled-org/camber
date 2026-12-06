@@ -33,9 +33,10 @@ const DEFAULT_MAX_BODY: usize = 8 * 1024 * 1024;
 
 /// How a matched route consumes the payload bytes a peer sends.
 ///
-/// A route that consumes no body — a WebSocket upgrade, an SSE stream, an
-/// internal route, or a routing terminal — never invokes an application body
-/// policy, so it needs no value here.
+/// A route that consumes no body — a WebSocket upgrade, a blocking SSE stream,
+/// an internal route, or a routing terminal — never invokes an application body
+/// policy, so it needs no value here. An async SSE route reads its body as
+/// `Buffered`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RequestBodyMode {
     /// Bounded data is read into the owned [`Request`](super::Request) before

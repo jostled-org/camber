@@ -157,9 +157,9 @@ impl<'a> RequestHead<'a> {
     /// Build a full owned Request from borrowed head metadata with an empty body.
     ///
     /// Clones the URI and HeaderMap from the borrowed references. Used for
-    /// head-only dispatch paths (internal routes, WebSocket, SSE, middleware
-    /// gate checks) where the request body is not needed. Method is already
-    /// validated by `from_hyper_request`.
+    /// head-only dispatch paths (internal routes, WebSocket, blocking SSE,
+    /// middleware gate checks) where the request body is not needed. Method is
+    /// already validated by `from_hyper_request`.
     pub(super) fn to_request(&self, params: Option<Params>) -> Request {
         Request {
             method: self.method.clone(),
@@ -410,9 +410,10 @@ impl Request {
     /// Returns `None` after the first take, and on any request that carries no
     /// buffered body. Camber builds such a request from the head alone: for a
     /// route that reads no body (a streaming proxy, a streaming multipart route,
-    /// a WebSocket upgrade, or a GET SSE route), for a routing refusal such as
-    /// `404` or `405`, and for the middleware gate of a gRPC or streaming proxy
-    /// route. An empty buffered body is still taken once. A request built with
+    /// a WebSocket upgrade, or a blocking SSE route from `get_sse` or
+    /// `get_sse_with_budget`), for a routing refusal such as `404` or `405`,
+    /// and for the middleware gate of a gRPC or streaming proxy route. An
+    /// empty buffered body is still taken once. A request built with
     /// [`Request::builder`] carries a buffered body and no permit.
     ///
     /// The borrowed accessors keep returning the taken bytes until the handler

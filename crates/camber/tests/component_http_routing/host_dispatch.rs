@@ -270,3 +270,159 @@ fn malformed_authorities_are_rejected_before_default_routing() {
         })
         .unwrap();
 }
+
+/// A child router that answers `/hello` with `body`.
+fn answering(body: &'static str) -> Router {
+    let mut router = Router::new();
+    router.get("/hello", move |_req: &Request| async move {
+        Response::text(200, body)
+    });
+    router
+}
+
+/// A host router that registers `first` and then `second`.
+fn hosts(first: &str, second: &str) -> http::HostRouter {
+    let mut host_router = http::HostRouter::new();
+    host_router.add(first, answering("first"));
+    host_router.add(second, answering("second"));
+    host_router
+}
+
+/// Serve `host_router` at an address this test still holds, and return the refusal.
+///
+/// The address stays bound for the whole call. A terminal that tried to bind
+/// it would fail with `Io`, so an `InvalidArgument` here proves the refusal
+/// came before any listener was bound.
+fn refused_before_bind(host_router: http::HostRouter) -> Box<str> {
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = held.local_addr().unwrap().to_string();
+    let result = http::server_hosts(host_router).serve(&addr);
+    drop(held);
+    match result {
+        Err(RuntimeError::InvalidArgument(message)) => message,
+        other => panic!("expected a host refusal before bind, got {other:?}"),
+    }
+}
+
+/// Serve `host_router` on a listener the caller bound, and return the refusal.
+fn refused_on_listener(host_router: http::HostRouter) -> Box<str> {
+    let listener = camber::net::listen("127.0.0.1:0").unwrap();
+    match http::serve_hosts(listener, host_router) {
+        Err(RuntimeError::InvalidArgument(message)) => message,
+        other => panic!("expected a host refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn host_router_refuses_the_same_host_added_twice() {
+    common::test_runtime()
+        .run(|| {
+            let message = refused_before_bind(hosts("dup.test", "dup.test"));
+            assert!(
+                message.contains("dup.test"),
+                "refusal names no host: {message}"
+            );
+
+            let message = refused_on_listener(hosts("dup.test", "dup.test"));
+            assert!(
+                message.contains("dup.test"),
+                "refusal names no host: {message}"
+            );
+
+            runtime::request_shutdown();
+        })
+        .unwrap();
+}
+
+#[test]
+fn host_router_refuses_hosts_equal_after_case_normalization() {
+    common::test_runtime()
+        .run(|| {
+            let message = refused_before_bind(hosts("Dup.Test", "dup.TEST"));
+            assert!(
+                message.contains("dup.test"),
+                "refusal names no host: {message}"
+            );
+
+            let message = refused_on_listener(hosts("Dup.Test", "dup.TEST"));
+            assert!(
+                message.contains("dup.test"),
+                "refusal names no host: {message}"
+            );
+
+            runtime::request_shutdown();
+        })
+        .unwrap();
+}
+
+#[test]
+fn host_router_serves_hosts_that_differ_after_normalization() {
+    common::test_runtime()
+        .run(|| {
+            let addr = spawn_host_server(hosts("Api.Test", "api.test.internal"));
+
+            let response = get_with_host(addr, "/hello", "api.test");
+            assert_eq!(response.status, 200);
+            assert_eq!(response.body.as_ref(), b"first");
+
+            let response = get_with_host(addr, "/hello", "API.TEST.INTERNAL:8080");
+            assert_eq!(response.status, 200);
+            assert_eq!(response.body.as_ref(), b"second");
+
+            runtime::request_shutdown();
+        })
+        .unwrap();
+}
+
+/// A host router with one child under `host`.
+fn single(host: &str) -> http::HostRouter {
+    let mut host_router = http::HostRouter::new();
+    host_router.add(host, answering("first"));
+    host_router
+}
+
+#[test]
+fn host_router_refuses_hosts_lookup_can_never_select() {
+    common::test_runtime()
+        .run(|| {
+            for host in [
+                "a.test:8080",
+                "[::1]:8080",
+                "",
+                "[::1",
+                "user@a.test",
+                "a.test/path",
+                "a test",
+            ] {
+                let message = refused_before_bind(single(host));
+                assert!(
+                    message.contains(&format!("{host:?}")),
+                    "refusal does not name {host:?}: {message}"
+                );
+
+                let message = refused_on_listener(single(host));
+                assert!(
+                    message.contains(&format!("{host:?}")),
+                    "refusal does not name {host:?}: {message}"
+                );
+            }
+
+            runtime::request_shutdown();
+        })
+        .unwrap();
+}
+
+#[test]
+fn host_router_serves_a_bracketed_ipv6_host() {
+    common::test_runtime()
+        .run(|| {
+            let addr = spawn_host_server(single("[::1]"));
+
+            let response = get_with_host(addr, "/hello", "[::1]:8080");
+            assert_eq!(response.status, 200);
+            assert_eq!(response.body.as_ref(), b"first");
+
+            runtime::request_shutdown();
+        })
+        .unwrap();
+}

@@ -120,18 +120,22 @@ where
 ///
 /// The async sibling of `catch_panic`. A user-owned `spawn_async` body, a
 /// Camber-owned scope child, the external cancellation watcher, an integration
-/// operation's work, a DNS-01 provider call, and a WebSocket callback future
-/// all unwind the same way and all must report it as the same error, so the
-/// `AssertUnwindSafe`/`catch_unwind`/`panic_to_error` sequence has one
-/// definition here instead of one per await site.
-pub(crate) async fn catch_panic_async<F>(f: F) -> Result<F::Output, RuntimeError>
+/// operation's work, a DNS-01 provider call, a WebSocket callback future, and
+/// an HTTP request's handler all unwind the same way and all must report it as
+/// the same error, so the `AssertUnwindSafe`/`catch_unwind`/`panic_to_error`
+/// sequence has one definition here instead of one per await site.
+///
+/// A combinator, not an `async fn`. An `async fn` keeps its argument slot and
+/// the wrapper it moves that argument into side by side, so it would double the
+/// size of every future it wraps. An HTTP request's handler is wrapped once per
+/// request, and it is the largest future the server runs.
+pub(crate) fn catch_panic_async<F>(f: F) -> impl Future<Output = Result<F::Output, RuntimeError>>
 where
     F: Future,
 {
     AssertUnwindSafe(f)
         .catch_unwind()
-        .await
-        .map_err(panic_to_error)
+        .map(|caught| caught.map_err(panic_to_error))
 }
 
 /// The message an unwind carried, when it carried one std panics can name.
@@ -157,9 +161,12 @@ pub(crate) fn panic_to_error(payload: Box<dyn std::any::Any + Send>) -> RuntimeE
 }
 
 impl<T> JoinHandle<T> {
-    /// Request cancellation. The task will observe `Cancelled` at the next
-    /// Camber IO boundary (channel recv, http get/post, net read_request).
-    /// Cancelling a completed task is a no-op.
+    /// Request cancellation. Nothing preempts the task: it observes
+    /// `Err(Cancelled)` only when it reaches a cancellation point. These are
+    /// `channel::Sender::send` (checked before it blocks), `Receiver::recv`,
+    /// `select!`, and the first poll of an outbound HTTP client call.
+    /// `Receiver::iter` ends at the same point. Cancelling a completed task is
+    /// a no-op.
     pub fn cancel(&self) {
         match &self.source {
             JoinSource::Task {

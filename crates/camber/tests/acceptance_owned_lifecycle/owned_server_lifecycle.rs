@@ -27,8 +27,6 @@ const HTTP_REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
 const CLOSE_REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
 const PROBE_PANIC: &str = "supervisor join probe panic";
 const OWNED_TASK_PANIC: &str = "injected owned HTTP task panic";
-const OPAQUE_PANIC_PATH: &str = "/opaque-panic";
-const OPAQUE_PANIC_PAYLOAD: usize = 7;
 #[cfg(feature = "ws")]
 const SUPERVISOR_PANIC: &str = "injected server supervisor panic";
 // Every observation in this file carries this bound, so an event production
@@ -136,41 +134,6 @@ fn held_router(
         }
     });
     router
-}
-
-/// Add a held route whose release unwinds the request that entered it.
-///
-/// The unwind carries out through the connection future, so the supervisor
-/// joins exactly what an opaque owned-task fault gives it: a panic whose
-/// payload no reader can name. Unlike that fault, which is spent when the task
-/// is spawned, this one happens when the holder of the release says so.
-fn add_opaque_panic_route(
-    router: &mut Router,
-    entered: tokio::sync::oneshot::Sender<()>,
-    release: Arc<tokio::sync::Semaphore>,
-) {
-    let entered = Arc::new(Mutex::new(Some(entered)));
-    router.get(OPAQUE_PANIC_PATH, move |_req: &Request| {
-        let entered = Arc::clone(&entered);
-        let release = Arc::clone(&release);
-        async move {
-            if let Some(sender) = entered.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                let _ = sender.send(());
-            }
-            let permit = release.acquire().await;
-            drop(permit);
-            opaque_handler_panic()
-        }
-    });
-}
-
-/// Unwind one held request with a payload that is neither `&str` nor `String`.
-///
-/// `resume_unwind` rather than `panic!`, for the same reason production's
-/// injected faults use it: it runs no panic hook, so a case that expects the
-/// unwind does not print one.
-fn opaque_handler_panic() -> Result<Response, RuntimeError> {
-    std::panic::resume_unwind(Box::new(OPAQUE_PANIC_PAYLOAD))
 }
 
 fn named_held_router(
@@ -1226,17 +1189,18 @@ async fn retained_server<Observer>(
     (owners, addr, handle, client, release)
 }
 
-/// A retained server that also holds a request whose release is an opaque
+/// A retained server that also holds an owned task whose release is an opaque
 /// panic.
 ///
-/// A second owned-task panic cannot come from a second faulted connection.
-/// Reaping the first panic closes admission, so a connection offered after that
-/// reap is refused. Offering it before leaves the accept racing a completion
-/// the supervisor already holds, and the kernel decides that race: a peer whose
-/// connect has returned is not yet certain to be on the listener's queue, and a
-/// select that answers the completion first takes the listener away for good.
-/// A request admitted while nothing else is ready and released after the first
-/// reap settles both. Its task exists before that reap and panics after it.
+/// A second owned-task panic cannot come from a second faulted connection
+/// offered after the first reap. Reaping the first panic closes admission, so a
+/// connection offered after that reap is refused. Offering it before leaves the
+/// accept racing a completion the supervisor already holds, and the kernel
+/// decides that race: a peer whose connect has returned is not yet certain to
+/// be on the listener's queue, and a select that answers the completion first
+/// takes the listener away for good. A faulted task admitted while nothing else
+/// is ready and held at `BeforeInjectedPanic` settles both. It exists before
+/// that reap and unwinds after it, when the case releases the edge.
 struct RetainedPanicServer {
     owners: ScopedFaultedSelection,
     addr: SocketAddr,
@@ -1244,37 +1208,19 @@ struct RetainedPanicServer {
     peer: tokio::net::TcpStream,
     release: Arc<tokio::sync::Semaphore>,
     panicking_peer: tokio::net::TcpStream,
-    panicking_release: Arc<tokio::sync::Semaphore>,
 }
 
 async fn retained_panic_server() -> RetainedPanicServer {
-    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let (panic_entered_tx, panic_entered_rx) = tokio::sync::oneshot::channel();
-    let release = Arc::new(tokio::sync::Semaphore::new(0));
-    let panicking_release = Arc::new(tokio::sync::Semaphore::new(0));
-    let mut router = held_router(
-        entered_tx,
-        Arc::clone(&release),
-        Arc::new(AtomicBool::new(false)),
-    );
-    add_opaque_panic_route(
-        &mut router,
-        panic_entered_tx,
-        Arc::clone(&panicking_release),
-    );
-    let (owners, addr, handle, peer) = serve_with_held_request(
-        mock::faulted_selection,
-        router,
-        "/",
-        entered_rx,
-        "retained fixture request did not enter the handler",
-    )
-    .await;
-    let panicking_peer = hold_request(
-        addr,
-        OPAQUE_PANIC_PATH,
-        panic_entered_rx,
-        "retained panic request did not enter the handler",
+    let (owners, addr, handle, peer, release) = retained_server(mock::faulted_selection).await;
+    owners.connections.pause_once(ConnectionOwnerEdge::BeforeInjectedPanic)
+        .unwrap();
+    owners.tasks.inject_once(ServerTaskFault::PanicNextOwnedTaskOpaque)
+        .unwrap();
+    let panicking_peer = tokio::net::TcpStream::connect(addr).await.unwrap();
+    wait_until_paused_bounded(
+        &owners,
+        ConnectionOwnerEdge::BeforeInjectedPanic,
+        "the held opaque-panic task never started",
     )
     .await;
     RetainedPanicServer {
@@ -1284,7 +1230,6 @@ async fn retained_panic_server() -> RetainedPanicServer {
         peer,
         release,
         panicking_peer,
-        panicking_release,
     }
 }
 
@@ -1768,7 +1713,6 @@ async fn owned_task_panic_then_opaque_panic_retains_first_payload() {
         mut peer,
         release,
         mut panicking_peer,
-        panicking_release,
     } = retained_panic_server().await;
     prepare_faulted_task(&owners, addr, ServerTaskFault::PanicNextOwnedTask).await;
     select_next(
@@ -1783,13 +1727,14 @@ async fn owned_task_panic_then_opaque_panic_retains_first_payload() {
         "faulted task reap boundary timed out",
     )
     .await;
-    // What proves the second completion was a panic. A connection future that
-    // returned instead of unwinding would answer its peer and reach the
-    // terminal boundary armed here. Either one leaves the supervisor no second
-    // candidate to keep out, and the retention below would pass on nothing.
+    // What proves the second completion was a panic. A held task that returned
+    // instead of unwinding would reach the terminal boundary armed here, and
+    // would leave the supervisor no second candidate to keep out: the
+    // retention below would pass on nothing.
     owners.connections.pause_once(ConnectionOwnerEdge::AfterConnectionFutureCompleted)
         .unwrap();
-    panicking_release.add_permits(1);
+    owners.connections.release(ConnectionOwnerEdge::BeforeInjectedPanic)
+        .unwrap();
     assert_connection_closed(&mut panicking_peer).await;
     select_next(
         &owners,
@@ -1801,7 +1746,7 @@ async fn owned_task_panic_then_opaque_panic_retains_first_payload() {
         owners.connections.polls(ConnectionOwnerEdge::AfterConnectionFutureCompleted)
             .unwrap(),
         0,
-        "the panicking handler's connection future reached its terminal boundary"
+        "the released opaque-panic task returned to its terminal boundary instead of unwinding"
     );
     owners.stop.release(ServerStopEdge::SupervisorSelectedTask)
         .unwrap();

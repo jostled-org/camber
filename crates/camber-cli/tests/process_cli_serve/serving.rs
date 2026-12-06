@@ -1,14 +1,15 @@
 use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::scripted_upstream::{ForwardedRequest, ScriptedUpstream};
 use crate::support::FixtureError;
 use crate::support::http::{
-    Backend, HttpResponse, connect_unix, read_response, request_unix, write_request,
+    Backend, HttpResponse, connect_unix, read_response, request_tcp, request_unix, write_request,
 };
 use crate::support::http_head::status_code;
-use crate::support::process::{ChildGuard, ReadinessTarget, ReapProbe, camber_bin};
+use crate::support::process::{ChildGuard, ReadinessTarget, ReapProbe, camber_bin, serve_command};
 
 /// The declared Step 16 red diagnostic: an overlay fallback forwarded while
 /// the site's health authority held the upstream unhealthy.
@@ -145,6 +146,42 @@ root = "{root}"
     assert_eq!(root_response.status, 200);
     assert_eq!(&*root_response.body, "<h1>hello</h1>");
     server.shutdown()?;
+    Ok(())
+}
+
+/// `listen = ":0"` binds TCP on every IPv4 interface, and the CLI announces
+/// the address it bound, so an operator learns the port the OS picked. The
+/// CLI hands the address to `camber::net::listen`, which owns the `:port`
+/// rule.
+#[test]
+fn camber_serve_binds_a_colon_port_listen_address() -> Result<(), FixtureError> {
+    let root = tempfile::tempdir()?;
+    std::fs::write(root.path().join("index.html"), "<h1>colon port</h1>")?;
+    let config_path = root.path().join("camber.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "listen = \":0\"\n[[site]]\nhost = \"static.test\"\nroot = \"{}\"\n",
+            root.path().display()
+        ),
+    )?;
+    let mut child = ChildGuard::spawn_command(serve_command(&config_path))?;
+    let announced = child.wait_for_listener_address()?;
+    let bound: SocketAddr = announced.parse().map_err(|error| {
+        FixtureError::new(format!(
+            "announced `{announced}` is not a socket address: {error}"
+        ))
+    })?;
+    assert_eq!(bound.ip(), IpAddr::from(Ipv4Addr::UNSPECIFIED));
+    assert_ne!(bound.port(), 0, "the announcement must name the bound port");
+
+    let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, bound.port()));
+    let response = request_tcp(loopback, "GET", "static.test", "/index.html")?;
+    assert_eq!(response.status, 200);
+    assert_eq!(&*response.body, "<h1>colon port</h1>");
+
+    child.shutdown()?;
+    root.close()?;
     Ok(())
 }
 

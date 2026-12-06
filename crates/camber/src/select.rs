@@ -12,22 +12,44 @@
 ///
 /// Each recv arm binds the received `Result<T, RuntimeError>` to `val`.
 /// The timeout arm fires if no channel is ready within the given `Duration`.
-/// Task cancellation is delivered as `Err(Cancelled)` to the first receive
-/// arm, matching the cancellation behavior of `Receiver::recv`.
 /// All arms must produce the same type.
+///
+/// # Cancellation
+///
+/// Inside a blocking task, cancellation follows `Receiver::recv`:
+///
+/// - If the task is already cancelled when the macro starts, the first
+///   receive arm gets `Err(Cancelled)`. No channel is read.
+/// - If the cancellation wakes the select, the first receive arm gets
+///   `Err(Cancelled)`. No channel is read.
+/// - If an arm receives a value, that arm gets `Ok(value)`, also when the
+///   task was cancelled during the wait. The next receive gets
+///   `Err(Cancelled)`.
+/// - If an arm's channel is closed while the task is cancelled, that arm gets
+///   `Err(Cancelled)` in place of `Err(ChannelClosed)`.
+/// - The timeout arm fires only when the task was not cancelled at the start
+///   and no cancellation woke the select before the timeout.
 #[macro_export]
 macro_rules! select {
+    // Internal: the result one receive arm binds. A received value is always
+    // delivered. The flag is read only when the channel closed, because
+    // nothing was received that cancellation could discard.
+    (@received $msg:ident) => {
+        match $msg {
+            Ok(__value) => Ok(__value),
+            Err(_) => match $crate::channel::__task_cancelled() {
+                true => Err($crate::RuntimeError::Cancelled),
+                false => Err($crate::RuntimeError::ChannelClosed),
+            },
+        }
+    };
     // Internal: accumulate recv arms while retaining the first arm's typed
-    // cancellation result. Cancellation follows the same result path a closed
-    // first receiver would, so the macro keeps its existing output type.
+    // cancellation result, so the macro keeps its existing output type.
     (@build [$($arms:tt)*] [$($cancelled:tt)*] $val:ident = $rx:expr => $body:expr, $($rest:tt)*) => {
         $crate::select!(@build [
             $($arms)*
             recv($rx.as_crossbeam()) -> __msg => {
-                let $val = match $crate::channel::__task_cancelled() {
-                    true => $rx.__cancelled_receive(),
-                    false => __msg.map_err(|_| $crate::RuntimeError::ChannelClosed),
-                };
+                let $val = $crate::select!(@received __msg);
                 $body
             },
         ] [$($cancelled)*] $($rest)*)
@@ -90,10 +112,7 @@ macro_rules! select {
         let __first_receiver = &$rx;
         $crate::select!(@build [
             recv(__first_receiver.as_crossbeam()) -> __msg => {
-                let $val = match $crate::channel::__task_cancelled() {
-                    true => __first_receiver.__cancelled_receive(),
-                    false => __msg.map_err(|_| $crate::RuntimeError::ChannelClosed),
-                };
+                let $val = $crate::select!(@received __msg);
                 $body
             },
         ] [{

@@ -61,10 +61,6 @@ fn deadline_name(boundary: DeadlineBoundary) -> &'static str {
         DeadlineBoundary::ProxyConnect => "proxy-connect",
         DeadlineBoundary::ProxyRequest => "proxy-request",
         DeadlineBoundary::ProxyUpstreamIdle => "proxy-upstream-idle",
-        DeadlineBoundary::ClientConnect => "client-connect",
-        DeadlineBoundary::ClientRequest => "client-request",
-        DeadlineBoundary::ClientResponseIdle => "client-response-idle",
-        DeadlineBoundary::ClientRetry => "client-retry",
         DeadlineBoundary::ResourceStartupHealth => "resource-startup-health",
         DeadlineBoundary::ResourcePeriodicHealth => "resource-periodic-health",
         DeadlineBoundary::ResourceShutdown => "resource-shutdown",
@@ -78,7 +74,7 @@ fn deadline_name(boundary: DeadlineBoundary) -> &'static str {
 /// not here: an array that leaves a member out still compiles. What catches a
 /// member missing here, or missing from production's own list, is
 /// [`assert_deadline_vocabulary_is_published`].
-const EVERY_DEADLINE: [DeadlineBoundary; 16] = [
+const EVERY_DEADLINE: [DeadlineBoundary; 12] = [
     DeadlineBoundary::Header,
     DeadlineBoundary::RequestBodyIdle,
     DeadlineBoundary::RequestTotal,
@@ -87,10 +83,6 @@ const EVERY_DEADLINE: [DeadlineBoundary; 16] = [
     DeadlineBoundary::ProxyConnect,
     DeadlineBoundary::ProxyRequest,
     DeadlineBoundary::ProxyUpstreamIdle,
-    DeadlineBoundary::ClientConnect,
-    DeadlineBoundary::ClientRequest,
-    DeadlineBoundary::ClientResponseIdle,
-    DeadlineBoundary::ClientRetry,
     DeadlineBoundary::ResourceStartupHealth,
     DeadlineBoundary::ResourcePeriodicHealth,
     DeadlineBoundary::ResourceShutdown,
@@ -115,9 +107,6 @@ fn assert_deadline_vocabulary_is_closed_and_unique() {
         EVERY_DEADLINE.len(),
         "duplicate reported labels"
     );
-
-    assert_eq!(deadline_name(DeadlineBoundary::ClientRetry), "client-retry");
-    assert_eq!(DeadlineBoundary::ClientRetry.to_string(), "client_retry");
 }
 
 /// Every closed byte boundary, in declaration order.

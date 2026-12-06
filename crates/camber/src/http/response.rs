@@ -244,18 +244,6 @@ pub struct Response {
 }
 
 impl Response {
-    pub(crate) fn new(status: u16, body: Bytes, headers: Vec<HeaderPair>) -> Self {
-        Self {
-            status,
-            body: BodyStore::Raw {
-                bytes: body,
-                text_cache: OnceLock::new(),
-            },
-            headers,
-            provenance: ResponseProvenance::Application,
-        }
-    }
-
     // -- Private construction helpers (shared by public and pub(crate) APIs) --
 
     fn build_text(status: u16, body: &str) -> Self {
@@ -456,6 +444,21 @@ impl Response {
     pub(crate) fn strip_body(self) -> Self {
         Self {
             body: BodyStore::Empty,
+            ..self
+        }
+    }
+
+    /// Replace the body, keeping status, headers, and provenance.
+    ///
+    /// A frame that re-encodes an answer still sends the same answer. A rebuilt
+    /// response would start again as `Application`, and a mapped refusal would
+    /// then be recorded as discarded although the peer received it.
+    pub(super) fn with_body(self, body: Bytes) -> Self {
+        Self {
+            body: BodyStore::Raw {
+                bytes: body,
+                text_cache: OnceLock::new(),
+            },
             ..self
         }
     }

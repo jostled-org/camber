@@ -3,17 +3,41 @@ use std::path::PathBuf;
 
 /// Bind a listener to the given address.
 ///
-/// Supports two address formats:
-/// - `"unix:/path/to/sock"` — binds a Unix domain socket
-/// - `"host:port"` or `":port"` — binds a TCP listener
+/// The address takes one of three forms, chosen by its first characters:
+/// - `"unix:/path/to/sock"` — binds a Unix domain socket at that path.
+/// - `":port"` — binds TCP on every IPv4 interface, `0.0.0.0:port`. `port` must
+///   parse as a `u16` (0 to 65535); port 0 lets the OS pick one. No
+///   resolver is consulted. An empty or invalid port is refused with
+///   [`RuntimeError::Io`] of kind [`std::io::ErrorKind::InvalidInput`].
+/// - `"host:port"` — binds TCP on each address std's `ToSocketAddrs` resolves
+///   `host` to, trying them in order until one binds.
+///
+/// A malformed address is refused with [`RuntimeError::Io`] of kind
+/// [`std::io::ErrorKind::InvalidInput`]; a failed bind or lookup is
+/// [`RuntimeError::Io`] as the OS reports it.
 pub fn listen(addr: &str) -> Result<Listener, RuntimeError> {
-    match addr.strip_prefix("unix:") {
-        Some(path) => listen_unix(path),
-        None => listen_tcp(addr),
+    match (addr.strip_prefix("unix:"), addr.strip_prefix(':')) {
+        (Some(path), _) => listen_unix(path),
+        (None, Some(port)) => listen_tcp(all_ipv4_interfaces(port)?),
+        (None, None) => listen_tcp(addr),
     }
 }
 
-fn listen_tcp(addr: &str) -> Result<Listener, RuntimeError> {
+/// The `0.0.0.0:port` socket address the `:port` form names.
+fn all_ipv4_interfaces(port: &str) -> Result<std::net::SocketAddr, std::io::Error> {
+    match port.parse::<u16>() {
+        Ok(port) => Ok(std::net::SocketAddr::from((
+            std::net::Ipv4Addr::UNSPECIFIED,
+            port,
+        ))),
+        Err(err) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("invalid port value {port:?} in \":port\" address: {err}"),
+        )),
+    }
+}
+
+fn listen_tcp(addr: impl std::net::ToSocketAddrs) -> Result<Listener, RuntimeError> {
     let std_listener = std::net::TcpListener::bind(addr)?;
     std_listener.set_nonblocking(true)?;
     let tokio_listener = tokio::net::TcpListener::from_std(std_listener)?;

@@ -41,7 +41,7 @@ pub enum LifecycleParticipant {
     },
     /// One registered resource, under its registered name.
     Resource(Arc<str>),
-    /// The metrics or trace exporter.
+    /// The OTLP trace exporter.
     Exporter,
 }
 

@@ -14,8 +14,8 @@ use crate::integration_rows::{
     EXHAUSTED, LIVE_LIMIT, NamedRow, ROW_BOUND, Row, busy, cancelled, clean_run, closed, expect,
     expect_aggregate, expect_eq, expect_failed_run, expect_no_runtime, expect_ok, expect_pending,
     expect_polled_pending, expect_refused, expect_scope_closed, expired, hold_live_slots,
-    limit_exceeded, next_payload, on_tokio, permission_denied, refusal, rejected, row_bounded,
-    run_observing, run_rows, settled, timed_out, unavailable, unknown,
+    invalid_config, limit_exceeded, next_payload, on_tokio, permission_denied, refusal, rejected,
+    row_bounded, run_observing, run_rows, settled, timed_out, unavailable, unknown,
 };
 use crate::nats_peer::{NatsPeer, PeerLog, Script, hold_transport, wait_unavailable};
 use camber::mq::nats::{self, NatsBuilder, Subscription};
@@ -23,6 +23,7 @@ use camber::runtime_test_support::{NatsEventProbe, NatsQueueProbe};
 use camber::{
     IntegrationFailure, IntegrationKind, IntegrationOperation, Retryability, RuntimeError, runtime,
 };
+use std::error::Error;
 use std::future::Future;
 use std::task::Poll;
 use std::time::Duration;
@@ -75,6 +76,10 @@ const ADMISSION_ACKNOWLEDGEMENT_AND_CLOSE: &[NamedRow<'static>] = &[
     (
         "every builder bound refuses before I/O",
         builder_bounds_refuse_before_io,
+    ),
+    (
+        "unparsable url keeps the SDK parse error",
+        unparsable_url_keeps_the_sdk_parse_error,
     ),
     (
         "no runtime refuses before I/O",
@@ -208,6 +213,62 @@ fn builder_bounds_refuse_before_io() -> Row {
         )
     });
     peer.finished(ROW_BOUND, verdict)
+}
+
+/// A URL async-nats cannot parse and one whose scheme it does not dial are
+/// each `Connect/InvalidConfig/Never` before I/O, and each keeps the SDK's
+/// parse error as its source.
+fn unparsable_url_keeps_the_sdk_parse_error() -> Row {
+    let peer = NatsPeer::start();
+    let urls: [(Box<str>, &'static str); 2] = [
+        ("nats://[::1".into(), "NATS server URL is invalid"),
+        (
+            peer.url().replacen("nats://", "http://", 1).into(),
+            "invalid scheme for NATS server URL",
+        ),
+    ];
+    let outcome = runtime::builder().run(move || -> Row {
+        for (url, message) in urls {
+            let answer = row_bounded(&url, nats::connect(&url))?;
+            expect_sdk_parse_error(&url, answer, message)?;
+        }
+        Ok(())
+    });
+    let verdict = clean_run(outcome).and_then(|()| peer.control().expect_no_connection());
+    peer.finished(ROW_BOUND, verdict)
+}
+
+/// Fail the row unless `outcome` is the connect configuration refusal whose
+/// source is the SDK's `InvalidInput` error with text starting at `message`.
+fn expect_sdk_parse_error(
+    url: &str,
+    outcome: Result<nats::Connection, RuntimeError>,
+    message: &str,
+) -> Row {
+    let error = match outcome {
+        Ok(_) => return Err(format!("{url}: connected, expected InvalidConfig")),
+        Err(error) => error,
+    };
+    expect_eq(
+        url,
+        refusal(&error),
+        Some(invalid_config(IntegrationOperation::Connect)),
+    )?;
+    let source = match &error {
+        RuntimeError::Integration(failure) => failure.source(),
+        _ => None,
+    }
+    .and_then(|source| source.downcast_ref::<std::io::Error>())
+    .ok_or_else(|| format!("{url}: no SDK io::Error source on {error:?}"))?;
+    expect_eq(
+        &format!("{url}: source kind"),
+        source.kind(),
+        std::io::ErrorKind::InvalidInput,
+    )?;
+    expect(
+        &format!("{url}: source {source} starts with {message:?}"),
+        source.to_string().starts_with(message),
+    )
 }
 
 /// Every builder bound set just outside its range from `base`, where `over`

@@ -66,7 +66,7 @@ impl ShutdownOwner {
     pub(crate) const ROOT_SCOPE: Self = Self::Runtime(LifecycleParticipant::RootScope);
     /// One scope-admitted background child.
     pub(crate) const BACKGROUND_TASK: Self = Self::Runtime(LifecycleParticipant::BackgroundTask);
-    /// The metrics or trace exporter.
+    /// The OTLP trace exporter.
     #[cfg(feature = "otel")]
     pub(crate) const EXPORTER: Self = Self::Runtime(LifecycleParticipant::Exporter);
 

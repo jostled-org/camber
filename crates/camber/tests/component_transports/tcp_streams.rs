@@ -176,3 +176,52 @@ async fn tcp_accept_loop_owns_handler_tasks() {
     );
     drop(client);
 }
+
+/// `:port` binds every IPv4 interface, whatever the platform resolver says an
+/// empty host name is.
+#[camber::test]
+async fn tcp_colon_port_binds_all_ipv4_interfaces() {
+    let listener = camber::net::listen(":0").expect("`:0` must bind");
+    let addr = listener.local_addr().unwrap().tcp().unwrap();
+
+    assert_eq!(
+        addr.ip(),
+        std::net::IpAddr::from(std::net::Ipv4Addr::UNSPECIFIED)
+    );
+    assert_ne!(addr.port(), 0, "the OS must pick a port for `:0`");
+}
+
+/// A `:` with an empty or non-numeric port is refused like any other
+/// malformed address.
+#[test]
+fn tcp_colon_port_refuses_an_invalid_port() {
+    let malformed = camber::net::listen("missing-port")
+        .err()
+        .expect("an address without a port must be refused");
+    let camber::RuntimeError::Io(malformed) = malformed else {
+        panic!("a malformed address must be refused as Io, got {malformed:?}");
+    };
+
+    for address in [":notaport", ":", ":65536"] {
+        let error = camber::net::listen(address)
+            .err()
+            .unwrap_or_else(|| panic!("{address:?} must be refused"));
+        let camber::RuntimeError::Io(error) = error else {
+            panic!("{address:?} must be refused as Io, got {error:?}");
+        };
+        assert_eq!(error.kind(), malformed.kind(), "{address:?}: {error}");
+    }
+}
+
+/// `host:port` keeps binding the host it names.
+#[camber::test]
+async fn tcp_host_port_binds_the_named_host() {
+    let listener = camber::net::listen("127.0.0.1:0").expect("`127.0.0.1:0` must bind");
+    let addr = listener.local_addr().unwrap().tcp().unwrap();
+
+    assert_eq!(
+        addr.ip(),
+        std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST)
+    );
+    assert_ne!(addr.port(), 0);
+}

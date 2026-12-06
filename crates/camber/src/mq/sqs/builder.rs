@@ -2,6 +2,7 @@
 
 use super::client::{self, Client};
 use crate::mq::limits::{QueueLimits, check_setting};
+use crate::mq::redaction::without_userinfo;
 use crate::{IntegrationError, IntegrationKind, RuntimeError};
 use aws_sdk_sqs::config::SharedCredentialsProvider;
 use std::fmt;
@@ -12,14 +13,27 @@ use std::time::Duration;
 /// Setters consume the builder. Nothing is checked until [`Self::connect`],
 /// which validates the whole configuration before it creates an SDK client.
 /// Explicit credentials belong to this client alone and never touch the
-/// process environment.
-#[derive(Clone, Debug)]
+/// process environment. Its `Debug` rendering replaces the endpoint's
+/// userinfo and names only the credential source.
+#[derive(Clone)]
 #[must_use]
 pub struct SqsBuilder {
     limits: QueueLimits,
     region: Option<Box<str>>,
     endpoint: Option<Box<str>>,
     credentials: CredentialSource,
+}
+
+impl fmt::Debug for SqsBuilder {
+    /// Renders the endpoint without its userinfo and no key or token.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SqsBuilder")
+            .field("limits", &self.limits)
+            .field("region", &self.region)
+            .field("endpoint", &self.endpoint.as_deref().map(without_userinfo))
+            .field("credentials", &self.credentials)
+            .finish()
+    }
 }
 
 /// Where a client's credentials come from.

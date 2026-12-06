@@ -76,6 +76,37 @@ where
     probe
 }
 
+/// Register a route that arms its watcher, then unwinds with `payload`.
+///
+/// The unwind comes after the watcher is armed and before any response exists,
+/// so the cause this probe reports is the one the panic left behind on a
+/// connection the peer still holds open.
+pub(super) fn route_panicking(
+    router: &mut Router,
+    path: &str,
+    payload: &'static str,
+) -> CauseProbe {
+    let (sinks, probe) = CauseProbe::pair();
+    router.get(path, move |req: &Request| {
+        let sinks = Arc::clone(&sinks);
+        let signal = req.on_disconnect();
+        let subject: Box<str> = req.path().into();
+        async move {
+            sinks.watch(&subject, signal, 1);
+            unwind_handler(payload)
+        }
+    });
+    probe
+}
+
+/// Unwind a served handler with `payload`.
+///
+/// `resume_unwind` rather than `panic!`: it runs no panic hook, so a case that
+/// expects the unwind does not print one.
+fn unwind_handler(payload: &'static str) -> Result<Response, RuntimeError> {
+    std::panic::resume_unwind(Box::new(payload))
+}
+
 /// What a middleware gate does with the request it watched.
 #[cfg(any(feature = "grpc", feature = "ws"))]
 #[derive(Clone, Copy)]

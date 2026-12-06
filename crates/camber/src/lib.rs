@@ -206,6 +206,11 @@ pub use tls::CertStore;
 pub use tracing;
 pub use turn::{Turn, TurnGuard, TurnRefused};
 
-/// Internal re-exports for macro hygiene. Not part of the public API.
+/// Internal re-exports. Not part of the public API.
+///
+/// The module has two jobs. It re-exports `crossbeam_channel` for macro
+/// hygiene, so `select!` needs no direct dependency in the user's crate. It
+/// also re-exports exact production decisions and controlled edge inputs for
+/// tests.
 #[doc(hidden)]
 pub mod __private;

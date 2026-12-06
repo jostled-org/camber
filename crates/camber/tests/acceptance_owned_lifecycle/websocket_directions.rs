@@ -315,6 +315,138 @@ async fn senders_drop_row() {
     .await;
 }
 
+// A peer data frame that nobody can receive, against the two ways an
+// application lets go of its receive side.
+#[test]
+fn undeliverable_peer_frame_keeps_the_release_the_application_made() {
+    on_ws_executors(|| async {
+        whole_release_past_a_peer_frame_row().await;
+        receiver_drop_past_a_peer_frame_row().await;
+    });
+}
+
+/// The frames each undeliverable-peer-frame row admits, in admission order.
+///
+/// Three, because the claim is about a queue and not one held frame: the first
+/// waits on the writer and the other two wait behind it.
+const UNWRITTEN: [&str; 3] = ["unwritten-first", "unwritten-second", "unwritten-third"];
+/// The outbound capacity that holds every frame the writer is not holding.
+const UNWRITTEN_QUEUE: usize = UNWRITTEN.len() - 1;
+/// The peer data frame that reaches a connection with no receive owner.
+const UNDELIVERABLE: &str = "sent-to-nobody";
+/// The peer data frame that shows the inbound pump read on past the first.
+const READ_PAST: &str = "read-past-the-undeliverable-frame";
+
+/// An application that lets go of the whole connection is owed the drain,
+/// even when its peer goes on sending.
+///
+/// The `WsConn` is dropped while all three admitted frames are unwritten. A
+/// peer text frame then reaches an inbound pump with no receive queue to place
+/// it in. That frame is owed to nobody, and the inbound pump must not end the
+/// connection for it: the write side still owes the three frames and a normal
+/// close.
+///
+/// The second peer frame is the barrier. The inbound pump reads it only after
+/// it has finished with the first, so a pump held with it in hand has already
+/// weighed the undeliverable frame. A bridge that ended for that frame commits
+/// instead, and the row reads that commit as the failure.
+async fn whole_release_past_a_peer_frame_row() {
+    async_direction_row(
+        UNWRITTEN_QUEUE,
+        |fixture, mut peer, connection| async move {
+            hold_unwritten_frames(&fixture, |text| connection.send(text)).await;
+            drop(connection);
+            hold_undeliverable_peer_frame(&fixture, &mut peer).await;
+            fixture.arm(AFTER_COMMIT);
+            fixture.release(ARRIVED);
+            fixture.arm(ARRIVED);
+            write_async_ws_text_frame(&mut peer, READ_PAST).await;
+            tokio::select! {
+                () = fixture.wait_paused(ARRIVED) => {}
+                () = fixture.wait_paused(AFTER_COMMIT) => {}
+            }
+            assert_eq!(
+                fixture.observed().terminal,
+                None,
+                "a peer frame ended a released connection before its admitted frames were written"
+            );
+            fixture.release(ARRIVED);
+            fixture.release(BEFORE_WRITE);
+            fixture.wait_paused(AFTER_COMMIT).await;
+            assert_terminal(&fixture, WsCloseCause::SendersDropped);
+            fixture.release(AFTER_COMMIT);
+            for text in UNWRITTEN {
+                expect_async_text(
+                    &mut peer,
+                    text,
+                    "a whole-connection release cancelled an admitted frame",
+                )
+                .await;
+            }
+            expect_async_close(&mut peer, "a whole-connection release sent no close frame").await;
+            assert_owners_released(&fixture, WsCloseCause::SendersDropped, 0).await;
+        },
+    )
+    .await;
+}
+
+/// A receive owner that leaves while a sender is still live ends the
+/// connection, and cancels what the sender admitted.
+///
+/// The peer frame is in the inbound pump's hand when the receiver goes. Its
+/// release is staged without a wake, so the turn the receiver's drop provokes
+/// is the turn that admits the frame. The inbound pump answers in that turn
+/// ahead of the coordinator's own receive-owner source, so the live sender is
+/// weighed where the frame failed to place.
+async fn receiver_drop_past_a_peer_frame_row() {
+    async_direction_row(
+        UNWRITTEN_QUEUE,
+        |fixture, mut peer, connection| async move {
+            let (sender, receiver) = connection.split();
+            hold_unwritten_frames(&fixture, |text| sender.send(text)).await;
+            hold_undeliverable_peer_frame(&fixture, &mut peer).await;
+            fixture.arm(AFTER_COMMIT);
+            fixture.release_without_waking(ARRIVED_EDGE);
+            drop(receiver);
+            release_committed(&fixture, &sender, WsCloseCause::ReceiverDropped).await;
+            assert_no_further_payload(
+                &mut peer,
+                "a dropped receive owner with a live sender still wrote an admitted frame",
+            )
+            .await;
+            drop(sender);
+            assert_owners_released(&fixture, WsCloseCause::ReceiverDropped, UNWRITTEN.len()).await;
+        },
+    )
+    .await;
+}
+
+/// Admit every [`UNWRITTEN`] frame, with the writer held on the first.
+async fn hold_unwritten_frames<S, Fut>(fixture: &DirectionTestFixture, send: S)
+where
+    S: Fn(&'static str) -> Fut,
+    Fut: std::future::Future<Output = Result<(), RuntimeError>>,
+{
+    fixture.arm(BEFORE_WRITE);
+    for (sent, text) in UNWRITTEN.into_iter().enumerate() {
+        send(text).await.expect("admit an unwritten outbound frame");
+        if sent == 0 {
+            fixture.wait_paused(BEFORE_WRITE).await;
+        }
+    }
+}
+
+/// Send the [`UNDELIVERABLE`] peer frame, and hold the inbound pump with it in
+/// hand.
+async fn hold_undeliverable_peer_frame(
+    fixture: &DirectionTestFixture,
+    peer: &mut tokio::net::TcpStream,
+) {
+    fixture.arm(ARRIVED);
+    write_async_ws_text_frame(peer, UNDELIVERABLE).await;
+    fixture.wait_paused(ARRIVED).await;
+}
+
 /// Wait until both of this listener's bridges have fixed the settlement
 /// deadline their callback answers to.
 ///

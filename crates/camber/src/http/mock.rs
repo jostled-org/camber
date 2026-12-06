@@ -228,6 +228,11 @@ pub enum ConnectionOwnerEdge {
     HeaderTimeoutConfigured(std::time::Duration),
     /// The connection owner's future returned and it has not settled yet.
     AfterConnectionFutureCompleted,
+    /// An owned task given a panic fault is running and has not unwound yet.
+    ///
+    /// The fault decides how the task ends; this edge decides when. Unarmed, the
+    /// task unwinds the moment it starts.
+    BeforeInjectedPanic,
     /// The queue depth one server-sent-events response was built over.
     SseBufferConfigured(usize),
     /// The queue depth one bridge's outbound direction was built over.
@@ -3827,6 +3832,46 @@ pub fn staged_commitment(
         commitment: registered.response_commitment(),
         bodies: registered.request_body_owner(),
         stop: registered.server_stop(),
+    })
+}
+
+/// A held commitment, the stop it is weighed against, and the read that saw
+/// its transport end.
+///
+/// [`StagedCommitment`] for a row that orders a transport's end against a
+/// published stop. The upgrade owner's reader is the one owner that reads the
+/// transport whether or not a request polls its body, and its peer-closed edge
+/// is reached after that read fixed the end. A row holds it there to know that
+/// the end is fixed before it publishes the next fact.
+#[doc(hidden)]
+#[cfg(feature = "ws")]
+pub struct TransportEndCommitment {
+    /// The producers whose attempt at the operation's head the row holds.
+    pub commitment: ResponseCommitmentController,
+    /// The supervisor's own passes over the stop the operation is weighed
+    /// against.
+    pub stop: ServerStopController,
+    /// The connection's transport reader, which reads the peer's end.
+    pub transport: UpgradeOwnerController,
+}
+
+/// One listener scope watched through its commitment, stop, and transport
+/// reader.
+#[doc(hidden)]
+#[cfg(feature = "ws")]
+pub type ScopedTransportEndCommitment = ScopedOwner<TransportEndCommitment>;
+
+/// Watch the commitment, stop, and transport-reader owners of the endpoint at
+/// `addr`.
+#[doc(hidden)]
+#[cfg(feature = "ws")]
+pub fn transport_end_commitment(
+    addr: std::net::SocketAddr,
+) -> Result<ScopedTransportEndCommitment, RuntimeError> {
+    scoped_listener(addr, |registered| TransportEndCommitment {
+        commitment: registered.response_commitment(),
+        stop: registered.server_stop(),
+        transport: registered.upgrade_owner(),
     })
 }
 

@@ -25,17 +25,6 @@ pub enum DeadlineBoundary {
     ProxyRequest,
     /// The quiet interval allowed between upstream response body frames.
     ProxyUpstreamIdle,
-    /// Establishing the transport for an outbound client request.
-    ClientConnect,
-    /// One complete outbound client attempt.
-    ClientRequest,
-    /// The quiet interval allowed between outbound response body frames.
-    ClientResponseIdle,
-    /// One outbound client call's whole retry sequence, as calls reported it
-    /// before `Client::total_timeout`. No outbound call returns it now: an
-    /// operation past its total returns `ClientTimeout::Operation`. The member
-    /// and its label stay for consumers that match or record them.
-    ClientRetry,
     /// A resource's initial readiness health callback.
     ResourceStartupHealth,
     /// A resource's periodic health callback.
@@ -53,7 +42,7 @@ impl DeadlineBoundary {
     /// from the enum rather than transcribed beside it: a name a label may
     /// carry and a name this enum spells are the same list or they are two
     /// lists that drift.
-    pub(super) const ALL: [Self; 16] = [
+    pub(super) const ALL: [Self; 12] = [
         Self::Header,
         Self::RequestBodyIdle,
         Self::RequestTotal,
@@ -62,10 +51,6 @@ impl DeadlineBoundary {
         Self::ProxyConnect,
         Self::ProxyRequest,
         Self::ProxyUpstreamIdle,
-        Self::ClientConnect,
-        Self::ClientRequest,
-        Self::ClientResponseIdle,
-        Self::ClientRetry,
         Self::ResourceStartupHealth,
         Self::ResourcePeriodicHealth,
         Self::ResourceShutdown,
@@ -87,10 +72,6 @@ impl DeadlineBoundary {
             Self::ProxyConnect => "proxy_connect",
             Self::ProxyRequest => "proxy_request",
             Self::ProxyUpstreamIdle => "proxy_upstream_idle",
-            Self::ClientConnect => "client_connect",
-            Self::ClientRequest => "client_request",
-            Self::ClientResponseIdle => "client_response_idle",
-            Self::ClientRetry => "client_retry",
             Self::ResourceStartupHealth => "resource_startup_health",
             Self::ResourcePeriodicHealth => "resource_periodic_health",
             Self::ResourceShutdown => "resource_shutdown",

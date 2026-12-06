@@ -15,11 +15,12 @@ use crate::integration_events::{
 };
 use crate::integration_rows::{
     LIVE_LIMIT, NamedRow, Row, all, busy, cancelled, clean_run, closed, expect, expect_eq,
-    expect_no_runtime, expect_ok, expect_pending, expect_refused, expect_scope_closed, expired,
-    hold_live_slots, invalid_config, limit_exceeded, observed_verdict, permission_denied, rejected,
-    run_observing, unknown,
+    expect_no_runtime, expect_ok, expect_pending, expect_refused, expect_scope_closed,
+    expect_unrendered, expired, hold_live_slots, invalid_config, limit_exceeded, observed_verdict,
+    permission_denied, rejected, run_observing, unknown,
 };
 use crate::sqs_peer::{PeerControl, Reply, SECRET_KEY, SqsPeer};
+use camber::mq::sqs;
 use camber::runtime_test_support::{SqsCredentialLoads, SqsCredentialProbe};
 use camber::{IntegrationFailure, IntegrationKind, IntegrationOperation, Retryability, runtime};
 use std::time::Duration;
@@ -258,6 +259,10 @@ fn sqs_configuration_refusals_redact_their_source() -> Row {
         peer.builder().max_in_flight(0),
     ];
     let attempts = invalid.len();
+    let rendered: Box<[String]> = invalid
+        .iter()
+        .map(|builder| format!("{builder:?}"))
+        .collect();
     let refusal = invalid_config(IntegrationOperation::Connect);
     let observation = Observation::start();
     let outcome = runtime::builder().run(move || -> Row {
@@ -276,9 +281,78 @@ fn sqs_configuration_refusals_redact_their_source() -> Row {
         observed.expect_terminals(&[failed_as(sqs, refusal).times(attempts).before_admission()]),
         observed.expect_no_instance(sqs),
         observed.expect_redacted(&[CONFIG_SECRET]),
+        all(rendered
+            .iter()
+            .map(|rendering| expect_unrendered("a refused builder", rendering, &[CONFIG_SECRET]))),
+        expect_builder_renderings_redacted(),
         control.expect_no_connection(),
     ]);
     peer.finished(ROW_BOUND, verdict)
+}
+
+/// A builder's `Debug` rendering keeps the endpoint's host and path but no
+/// userinfo, and no explicit key or token. An endpoint without userinfo
+/// renders as given.
+fn expect_builder_renderings_redacted() -> Row {
+    let user = "sqs-user-mark-0b6e";
+    let access = "sqs-access-mark-77c2";
+    let token = "sqs-token-mark-e913";
+    let credentialed = format!(
+        "{:?}",
+        sqs::builder()
+            .endpoint(&format!(
+                "https://{user}:{CONFIG_SECRET}@sqs.example.com:8443/q"
+            ))
+            .credentials(access, CONFIG_SECRET, Some(token))
+    );
+    let plain = format!(
+        "{:?}",
+        sqs::builder().endpoint("https://sqs.example.com:8443/q")
+    );
+    all([
+        expect_unrendered(
+            "a credentialed builder",
+            &credentialed,
+            &[user, CONFIG_SECRET, access, token],
+        ),
+        expect(
+            &format!("a credentialed builder rendered its host: {credentialed}"),
+            credentialed.contains("https://<redacted>@sqs.example.com:8443/q"),
+        ),
+        expect(
+            &format!("a plain builder rendered its endpoint: {plain}"),
+            plain.contains("\"https://sqs.example.com:8443/q\""),
+        ),
+        all(['/', '?', '#'].map(|delimiter| expect_delimited_password_redacted(user, delimiter))),
+        expect_rendered_endpoint(
+            &format!("https://{user}:{CONFIG_SECRET}@sqs.example.com/q@archive"),
+            "https://<redacted>@archive",
+            &[user, CONFIG_SECRET],
+        ),
+    ])
+}
+
+/// A password holding an unencoded `delimiter` is not valid userinfo, yet its
+/// rendering still hides the user and every byte of the password.
+fn expect_delimited_password_redacted(user: &str, delimiter: char) -> Row {
+    expect_rendered_endpoint(
+        &format!("https://{user}:pa{delimiter}{CONFIG_SECRET}@sqs.example.com/q"),
+        "https://<redacted>@sqs.example.com/q",
+        &[user, CONFIG_SECRET],
+    )
+}
+
+/// A builder configured with `endpoint` renders it exactly as `expected`
+/// and repeats none of `markers`.
+fn expect_rendered_endpoint(endpoint: &str, expected: &str, markers: &[&str]) -> Row {
+    let rendered = format!("{:?}", sqs::builder().endpoint(endpoint));
+    all([
+        expect_unrendered("a builder", &rendered, markers),
+        expect(
+            &format!("a builder rendered its endpoint as {expected:?}: {rendered}"),
+            rendered.contains(&format!("endpoint: Some({expected:?})")),
+        ),
+    ])
 }
 
 /// Outside a Camber runtime the connect is one closed refusal terminal with

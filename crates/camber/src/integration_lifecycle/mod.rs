@@ -12,11 +12,11 @@ mod entry;
 mod registry;
 mod telemetry;
 
-pub(crate) use access::IntegrationAccess;
 #[cfg(any(feature = "nats", feature = "sqs"))]
 pub(crate) use access::SubmissionMark;
 #[cfg(any(feature = "nats", feature = "sqs", feature = "dns01"))]
 pub(crate) use access::integration;
+pub(crate) use access::{AdmittedOperation, IntegrationAccess};
 #[cfg(feature = "nats")]
 pub(crate) use access::{CloseOwner, IntegrationMonitor};
 pub(crate) use accounts::ReportAccounts;

@@ -79,10 +79,31 @@ pub fn run_command_within(command: Command, bound: Duration) -> io::Result<Optio
 impl CommandOutput {
     /// Whether the child announced a bound listener on either stream.
     pub fn announced_listener(&self) -> bool {
-        [&self.stdout, &self.stderr]
-            .into_iter()
-            .any(|stream| String::from_utf8_lossy(stream).contains("listening on"))
+        announces_listener(&self.stdout, &self.stderr)
     }
+}
+
+/// The text that starts the CLI's bound-listener log message.
+const LISTENING_ON: &str = "listening on ";
+
+/// Whether either captured stream holds the CLI's bound-listener log line,
+/// complete or not.
+fn announces_listener(stdout: &[u8], stderr: &[u8]) -> bool {
+    [stdout, stderr]
+        .into_iter()
+        .any(|stream| String::from_utf8_lossy(stream).contains(LISTENING_ON))
+}
+
+/// The address in the first complete bound-listener log line of either
+/// captured stream. The message ends its line, after the log prefix.
+fn announced_listener_address(stdout: &[u8], stderr: &[u8]) -> Option<Box<str>> {
+    [stdout, stderr].into_iter().find_map(|stream| {
+        String::from_utf8_lossy(stream)
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
+            .find_map(|line| line.split_once(LISTENING_ON))
+            .map(|(_, address)| Box::from(address.trim_end()))
+    })
 }
 
 /// The reasons of every `(holds, reason)` check that does not hold, joined;
@@ -272,6 +293,31 @@ impl ChildGuard {
                     readiness_name(&readiness)
                 )
             },
+        )
+    }
+
+    /// Wait until the running child announces a bound listener on either
+    /// stream, and return the address the announcement names.
+    ///
+    /// The child is shut down and reaped before any failure returns: an exit,
+    /// an unreadable capture, or no announcement before the startup timeout.
+    pub fn wait_for_listener_address(&mut self) -> Result<Box<str>, Box<str>> {
+        self.poll_startup(
+            STARTUP_TIMEOUT,
+            |guard| {
+                let announced = guard
+                    .output
+                    .read()
+                    .map(|(stdout, stderr)| announced_listener_address(&stdout, &stderr));
+                match announced {
+                    Ok(Some(address)) => StartupProbe::Ready(address),
+                    Ok(None) => StartupProbe::Pending(()),
+                    Err(error) => {
+                        StartupProbe::Failed(format!("read child output: {error}").into())
+                    }
+                }
+            },
+            |child_id, ()| format!("child {child_id} announced no listener before timeout"),
         )
     }
 

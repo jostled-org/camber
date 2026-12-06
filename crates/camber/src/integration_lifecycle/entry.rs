@@ -48,6 +48,8 @@ pub enum IntegrationEntryState {
 /// How one admitted operation ended, as its own task saw it.
 #[derive(Clone, Copy)]
 pub(super) enum OperationEnd {
+    /// The operation ended before a task took its work: nothing was sent.
+    Unsubmitted,
     /// The work ran to its own result.
     Finished,
     /// The waiter was dropped first, and the task dropped the work.
@@ -315,7 +317,7 @@ impl IntegrationEntry {
             reserved,
             OperationGuard {
                 entry: Arc::clone(self),
-                end: OperationEnd::Forced,
+                end: OperationEnd::Unsubmitted,
                 holds_limit: true,
                 #[cfg(feature = "dns01")]
                 cleanup: None,
@@ -606,8 +608,9 @@ impl IntegrationEntry {
 
 /// One admitted operation's claim on its entry.
 ///
-/// Dropping it ends the operation. A guard dropped without a recorded end was
-/// dropped around its work, which only a forced stop does.
+/// Dropping it ends the operation. A guard dropped before its task took the
+/// work ends unsubmitted. Once handed off, a guard dropped without a recorded
+/// end was dropped around its work, which only a forced stop does.
 pub(super) struct OperationGuard {
     entry: Arc<IntegrationEntry>,
     end: OperationEnd,
@@ -645,6 +648,13 @@ impl OperationGuard {
     #[cfg(not(feature = "dns01"))]
     const fn owes_cleanup(&self) -> bool {
         false
+    }
+
+    /// The operation's task now owns its work: only a forced stop can drop
+    /// it without a recorded end.
+    pub(super) fn handed_off(mut self) -> Self {
+        self.end = OperationEnd::Forced;
+        self
     }
 
     /// The operation's result is fixed: free its limit slot, keeping the

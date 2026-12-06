@@ -26,8 +26,20 @@ enum Commands {
     },
     /// Run a config-driven reverse proxy
     ///
-    /// The whole config is validated first. An invalid file exits nonzero
-    /// before any secret load, cache write, upstream probe, or listener bind.
+    /// The config file is checked before anything else runs. The check refuses
+    /// unknown fields and wrong types, a config with no `[[site]]`,
+    /// `connection_limit = 0`, an invalid or repeated site host, a site with
+    /// neither `proxy` nor `root`, a malformed `proxy` URL or health check, an
+    /// unreadable `root`, an inconsistent `[tls]` block, and certificate names
+    /// the TLS mode cannot prove. If the check refuses the file, the command
+    /// exits nonzero before any secret load, cache write, upstream probe, or
+    /// listener bind.
+    ///
+    /// The check does not read the `listen` address or the DNS token, open the
+    /// manual certificate and key files, or compare `connection_limit` with its
+    /// ceiling. A fault there exits nonzero later, after earlier start steps
+    /// ran. Those steps can include the secret load, DNS-01 provider requests
+    /// and certificate cache writes, and the first upstream health probes.
     Serve {
         /// Path to the TOML config file
         #[arg(

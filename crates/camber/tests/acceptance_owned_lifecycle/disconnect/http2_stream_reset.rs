@@ -15,7 +15,7 @@ use std::net::SocketAddr;
 /// The address is stored at `open`: a session that is already connected cannot
 /// be asked which peer it belongs to on every request without inviting two
 /// answers.
-struct H2Session {
+pub(super) struct H2Session {
     addr: SocketAddr,
     client: Option<h2::client::SendRequest<bytes::Bytes>>,
     driver: Option<tokio::task::JoinHandle<Result<(), h2::Error>>>,
@@ -28,7 +28,7 @@ impl H2Session {
     /// reason `peer::read_head` and `servers::await_lifecycle_pause` own theirs:
     /// every case wants the same one, and a bound restated per call site is a
     /// bound one call site can forget.
-    fn open(addr: SocketAddr) -> Self {
+    pub(super) fn open(addr: SocketAddr) -> Self {
         bounded("the HTTP/2 session to open", Self::connect(addr))
     }
 
@@ -52,7 +52,7 @@ impl H2Session {
     /// `ready` first: `h2` documents it as `send_request`'s precondition. It
     /// consumes and returns the handle, so a clone of the session's own handle
     /// is what waits — the connection is shared behind both.
-    async fn start(
+    pub(super) async fn start(
         &mut self,
         path: &str,
     ) -> (h2::client::ResponseFuture, h2::SendStream<bytes::Bytes>) {
@@ -73,7 +73,7 @@ impl H2Session {
     }
 
     /// Run one request to completion on this connection and return its status.
-    fn status(&mut self, path: &str) -> u16 {
+    pub(super) fn status(&mut self, path: &str) -> u16 {
         bounded("the HTTP/2 request to complete", self.complete(path))
     }
 
@@ -96,7 +96,7 @@ impl H2Session {
     }
 
     /// End the connection and join its driver task.
-    fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         bounded("the HTTP/2 session to close", self.shutdown());
     }
 

@@ -182,11 +182,11 @@ fn wedged_async_child_is_aborted_joined_and_reported() {
 
 /// The drain's report counts every outstanding child, whatever kind they are.
 ///
-/// Every other case here wedges one child and reads `ScopeDrainTimeout(1)`, a
-/// payload an implementation that hardcoded one — or that reported "at least
-/// one" — would also produce. Two children of the two kinds the drain treats
-/// differently, one abortable and one it cannot preempt, are what separate a
-/// count from a constant. The count is read off the returned error, so nothing
+/// Every other case here wedges one child and reads
+/// `ScopeDrainTimeout { outstanding: 1 }`, a payload an implementation that
+/// hardcoded one — or that reported "at least one" — would also produce. Two
+/// children of the two kinds the drain treats differently, one abortable and
+/// one it cannot preempt, are what separate a count from a constant. The count is read off the returned error, so nothing
 /// here depends on the clock.
 #[test]
 fn drain_timeout_counts_every_outstanding_child() {

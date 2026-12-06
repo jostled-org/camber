@@ -146,8 +146,9 @@ impl Router {
 
     /// Decide each body-consuming request's admission before its body is read.
     ///
-    /// The policy runs once per matched body-consuming route — buffered routes
-    /// and streaming proxy routes alike — before Camber polls a single payload
+    /// The policy runs once per matched body-consuming route — buffered
+    /// routes, async SSE routes, multipart routes, and buffered and streaming
+    /// proxy routes alike — before Camber polls a single payload
     /// frame. It is synchronous: it sees what the request head established and
     /// answers with the maximum it selects, plus an optional permit Camber
     /// holds and releases exactly once, at the point its mode names. A buffered
@@ -159,8 +160,12 @@ impl Router {
     /// redacted `500`. Neither re-enters the policy, and neither reads a body
     /// byte or reaches the handler.
     ///
-    /// Routes that consume no body — WebSocket upgrades, SSE, gRPC, internal
-    /// routes, and routing terminals — never reach it.
+    /// Routes that consume no body never reach it: blocking SSE routes
+    /// ([`get_sse`](Self::get_sse) and its `_with_budget` form), WebSocket
+    /// upgrades, a proxy route asked to upgrade, gRPC, internal routes, and
+    /// routing terminals. An async SSE route ([`get_sse_async`](Self::get_sse_async),
+    /// [`post_sse`](Self::post_sse), and their `_with_budget` forms) reads its
+    /// body before the feed starts, so the policy runs for it.
     ///
     /// ```rust
     /// use camber::http::{BodyAdmission, BodyAdmissionContext, Router};
@@ -519,6 +524,9 @@ impl Router {
 
     /// Register an async SSE handler for GET requests.
     ///
+    /// The request body is read in full, under the route's upload policy,
+    /// before the handler runs, as for [`Self::post_sse`].
+    ///
     /// The handler receives the request and an [`AsyncSseWriter`], and returns
     /// the future that writes the feed. It may read the request before it
     /// returns; anything the future needs across an `.await` must be moved
@@ -713,7 +721,11 @@ impl Router {
     /// The prefix is stripped from the request path before forwarding.
     /// All HTTP methods are handled. The full upstream response is buffered,
     /// so middleware can inspect and modify the response body.
-    /// On backend failure, returns 502.
+    /// If the backend fails, the default answer is 504 when a phase deadline of
+    /// the route's [`ProxyPolicy`] expired (connect, request, or upstream
+    /// idle), and 502 for every other failure, such as a refused connection
+    /// or an answer above the buffered maximum. A
+    /// [`rejection_mapper`](Self::rejection_mapper) can replace either answer.
     ///
     /// The route buffers under [`ProxyPolicy`]'s default maximum of eight MiB.
     /// Use [`Router::proxy_with_policy`] to name another one, or to opt out of

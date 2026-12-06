@@ -107,8 +107,10 @@ fn overlay(
             Ok(_) => overlay_fallback(&site, proxy_fut).await,
             // The overlay still falls back, but a refused file is a
             // configuration answer — a crossed `ByteBoundary::StaticFile`
-            // or an unreadable root — and it reaches the operator rather
-            // than vanishing behind an upstream response.
+            // or a file that opened and then failed to read — and it reaches
+            // the operator rather than vanishing behind an upstream response.
+            // A root or path that does not resolve answers 404 above, so it
+            // falls back without this event.
             Err(error) => {
                 camber::tracing::warn!(
                     %file_path,
@@ -168,7 +170,7 @@ fn serve_from_config(config: &Config) -> Result<(), CliError> {
     }
 
     let listener = camber::net::listen(config.listen())?;
-    camber::tracing::info!("listening on {}", config.listen());
+    camber::tracing::info!("listening on {}", listener.local_addr()?);
 
     camber::http::serve_hosts(listener, host_router)?;
     Ok(())

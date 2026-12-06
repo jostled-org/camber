@@ -109,8 +109,8 @@ fn builder_configures_shutdown_timeout() {
 
     // Both bounds, because only the pair proves the configured timeout drove
     // the escalation: the upper one alone passes for a drain that gave up
-    // instantly, and `ScopeDrainTimeout(1)` reports that escalation happened,
-    // not which timeout produced it.
+    // instantly, and `ScopeDrainTimeout { outstanding: 1 }` reports that
+    // escalation happened, not which timeout produced it.
     //
     // No tolerance under the configured timeout. The measurement starts inside
     // the drain window and the timer wheel rounds up rather than firing early,

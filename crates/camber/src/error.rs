@@ -89,15 +89,6 @@ pub enum RuntimeError {
     #[error("task scope is closed to admission")]
     ScopeClosed,
 
-    /// The bounded scope drain expired before every child exited on its own,
-    /// carrying how many the boundary found outstanding. Only the async subset
-    /// of that count was then aborted and joined: a non-preemptible blocking
-    /// child is counted here and cannot be force-stopped at all. So this counts
-    /// children that failed to exit cooperatively — not children still running
-    /// when `run` returns, and not children the drain managed to stop.
-    #[error("scope drain timed out; children outstanding: {0}")]
-    ScopeDrainTimeout(usize),
-
     /// Every direct runtime-owned failure recorded during one startup or one
     /// teardown, as one immutable aggregate.
     ///

@@ -3,9 +3,12 @@ use crate::schedule_probes::{
     AsyncProbe, CALLBACK_INTERVAL, SyncCallback, SyncProbe, async_deadline, sync_deadline,
 };
 use crate::scope_builders::probed_runtime;
+use camber::schedule::ScheduleHandle;
 use camber::{RuntimeError, runtime};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::mpsc::UnboundedReceiver;
 
 const INDEPENDENCE_INTERVAL: Duration = Duration::from_secs(60);
 const MULTIPLE_SCHEDULES_MODE: &str = "runtime-multiple-schedules";
@@ -349,4 +352,211 @@ fn single_occurrence_cron(lead: Duration) -> Box<str> {
         fire.year()
     )
     .into_boxed_str()
+}
+
+/// Second 0 of every minute. Fields are `sec min hour dom month dow`.
+const EVERY_MINUTE_CRON: &str = "0 * * * * *";
+
+/// The gap between two occurrences of [`EVERY_MINUTE_CRON`].
+const CRON_PERIOD: Duration = Duration::from_secs(60);
+
+/// An occurrence of [`EVERY_MINUTE_CRON`]: a whole number of minutes after the
+/// Unix epoch.
+const FIRST_OCCURRENCE_UNIX_SECS: u64 = 1_700_000_040;
+
+/// How far the wall clock starts before the first occurrence, and so the
+/// length of the loop's first sleep.
+const CRON_LEAD: Duration = Duration::from_secs(10);
+
+/// When a case steps the wall clock back, in Tokio time: inside the first
+/// sleep.
+const CRON_STEP_AT: Duration = Duration::from_secs(5);
+
+/// How far a case steps the wall clock back. More than the first sleep, so that
+/// sleep ends with the wall clock still before the occurrence, and less than
+/// one period, so the occurrence after the wall clock is still the same one.
+const CRON_STEP_BACK: Duration = Duration::from_secs(25);
+
+/// How much Tokio time a case lets pass before it decides the loop is stuck.
+///
+/// Paused time jumps straight to each timer, so this costs no real time. It
+/// only turns a loop that never fires into a failure instead of a hang.
+const CRON_VIRTUAL_BOUND: Duration = Duration::from_secs(3600);
+
+/// A wall clock that runs at the rate of the paused Tokio clock, and that a
+/// case can step back.
+///
+/// The loop reads it first at Tokio time zero: paused time advances only when
+/// every task is idle, and the admitted loop is runnable until it sleeps. A
+/// case that sleeps to [`CRON_STEP_AT`] before it steps therefore steps inside
+/// the loop's first sleep.
+#[derive(Clone)]
+struct SteppedWallClock {
+    origin: tokio::time::Instant,
+    start: SystemTime,
+    stepped_back: Arc<Mutex<Duration>>,
+}
+
+impl SteppedWallClock {
+    /// A clock that reads `start` now.
+    fn starting_at(start: SystemTime) -> Self {
+        Self {
+            origin: tokio::time::Instant::now(),
+            start,
+            stepped_back: Arc::new(Mutex::new(Duration::ZERO)),
+        }
+    }
+
+    fn now(&self) -> SystemTime {
+        self.start + self.origin.elapsed() - *self.stepped_back.lock().unwrap()
+    }
+
+    fn step_back(&self, by: Duration) {
+        *self.stepped_back.lock().unwrap() += by;
+    }
+}
+
+fn first_cron_occurrence() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(FIRST_OCCURRENCE_UNIX_SECS)
+}
+
+/// Admit [`EVERY_MINUTE_CRON`] on `clock`, with a callback that reports the
+/// wall clock it ran at.
+///
+/// The first run then steps the clock back by `first_run_step_back`, as a
+/// clock step that lands while a callback runs. The callback owns the only
+/// sender, so the receiver ends when the loop ends.
+fn admit_recording_cron(
+    clock: &SteppedWallClock,
+    first_run_step_back: Duration,
+) -> (ScheduleHandle, UnboundedReceiver<SystemTime>) {
+    let (ran_tx, ran_rx) = tokio::sync::mpsc::unbounded_channel();
+    let read = clock.clone();
+    let stepped = clock.clone();
+    let first_run = AtomicBool::new(true);
+    let handle = camber::runtime_test_support::admit_cron_for_test(
+        EVERY_MINUTE_CRON,
+        move || read.now(),
+        move || {
+            ran_tx
+                .send(stepped.now())
+                .expect("the case still reads callback runs");
+            if first_run.swap(false, Ordering::Relaxed) {
+                stepped.step_back(first_run_step_back);
+            }
+        },
+    )
+    .unwrap();
+    (handle, ran_rx)
+}
+
+/// The wall clock of the next callback run, or `None` once the loop has ended.
+async fn next_cron_run(runs: &mut UnboundedReceiver<SystemTime>) -> Option<SystemTime> {
+    tokio::time::timeout(CRON_VIRTUAL_BOUND, runs.recv())
+        .await
+        .expect("the cron loop neither ran its callback nor ended")
+}
+
+/// A wall clock that steps back while the loop sleeps toward an occurrence does
+/// not make the callback run early, and the occurrence still runs once.
+///
+/// The loop sleeps on Tokio's monotonic timer, so the sleep ends with the wall
+/// clock still before the occurrence. The callback must wait until the wall
+/// clock reaches it, and the next run must belong to the next occurrence.
+#[tokio::test(start_paused = true)]
+async fn cron_waits_out_a_backward_clock_step_and_runs_the_occurrence_once() {
+    let _context = camber::runtime_test_support::install_runtime_context();
+    let occurrence = first_cron_occurrence();
+    let clock = SteppedWallClock::starting_at(occurrence - CRON_LEAD);
+    let (handle, mut runs) = admit_recording_cron(&clock, Duration::ZERO);
+
+    tokio::time::sleep(CRON_STEP_AT).await;
+    clock.step_back(CRON_STEP_BACK);
+
+    let first = next_cron_run(&mut runs)
+        .await
+        .expect("the cron loop ended before its occurrence");
+    assert!(
+        first >= occurrence,
+        "the callback ran {:?} before its occurrence by the wall clock",
+        occurrence.duration_since(first).unwrap()
+    );
+    let second = next_cron_run(&mut runs)
+        .await
+        .expect("the cron loop ended after its first occurrence");
+    assert!(
+        second >= occurrence + CRON_PERIOD,
+        "the occurrence ran a second time, {:?} after it was due",
+        second.duration_since(occurrence).unwrap()
+    );
+    handle.cancel();
+}
+
+/// A wall clock that steps back while the callback runs does not make the loop
+/// choose the occurrence that just ran a second time.
+#[tokio::test(start_paused = true)]
+async fn cron_backward_clock_step_during_a_run_does_not_repeat_the_occurrence() {
+    let _context = camber::runtime_test_support::install_runtime_context();
+    let occurrence = first_cron_occurrence();
+    let clock = SteppedWallClock::starting_at(occurrence - CRON_LEAD);
+    let (handle, mut runs) = admit_recording_cron(&clock, CRON_STEP_BACK);
+
+    let first = next_cron_run(&mut runs)
+        .await
+        .expect("the cron loop ended before its occurrence");
+    assert!(first >= occurrence && first < occurrence + CRON_PERIOD);
+    // The clock is now behind the occurrence that ran, so the next run reads
+    // the wall clock one period less the step after it.
+    let second = next_cron_run(&mut runs)
+        .await
+        .expect("the cron loop ended after its first occurrence");
+    assert!(
+        second >= occurrence + CRON_PERIOD - CRON_STEP_BACK,
+        "the occurrence ran a second time, at {second:?}"
+    );
+    handle.cancel();
+}
+
+/// A cancel that arrives while the loop sleeps again toward an occurrence the
+/// wall clock has not reached still stops it, with no callback run.
+#[tokio::test(start_paused = true)]
+async fn cron_cancelled_while_waiting_out_a_backward_clock_step_never_runs() {
+    let _context = camber::runtime_test_support::install_runtime_context();
+    let occurrence = first_cron_occurrence();
+    let clock = SteppedWallClock::starting_at(occurrence - CRON_LEAD);
+    let (handle, mut runs) = admit_recording_cron(&clock, Duration::ZERO);
+
+    tokio::time::sleep(CRON_STEP_AT).await;
+    clock.step_back(CRON_STEP_BACK);
+    // Past the end of the first sleep, and short of the wall clock reaching the
+    // occurrence after the step.
+    tokio::time::sleep(CRON_LEAD).await;
+    handle.cancel();
+
+    assert_eq!(
+        next_cron_run(&mut runs).await,
+        None,
+        "the cron callback ran, or the loop slept on, after the cancel"
+    );
+}
+
+/// With a steady wall clock each occurrence runs once, in order, at or after
+/// its own instant and before the next one.
+#[tokio::test(start_paused = true)]
+async fn cron_runs_each_occurrence_once_in_order() {
+    let _context = camber::runtime_test_support::install_runtime_context();
+    let occurrence = first_cron_occurrence();
+    let clock = SteppedWallClock::starting_at(occurrence - CRON_LEAD);
+    let (handle, mut runs) = admit_recording_cron(&clock, Duration::ZERO);
+
+    for due in [0_u32, 1, 2].map(|index| occurrence + CRON_PERIOD * index) {
+        let ran = next_cron_run(&mut runs)
+            .await
+            .expect("the cron loop ended before its occurrence");
+        assert!(
+            ran >= due && ran < due + CRON_PERIOD,
+            "the run at {ran:?} does not belong to the occurrence at {due:?}"
+        );
+    }
+    handle.cancel();
 }
