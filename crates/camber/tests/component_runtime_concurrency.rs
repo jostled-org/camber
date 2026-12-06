@@ -34,6 +34,8 @@ mod async_tasks;
 mod blocking_results;
 #[path = "component_runtime_concurrency/lifecycle_test_support.rs"]
 mod lifecycle_test_support;
+#[path = "component_runtime_concurrency/local_runtime.rs"]
+mod local_runtime;
 #[path = "component_runtime_concurrency/no_runtime.rs"]
 mod no_runtime;
 #[path = "component_runtime_concurrency/owned_subsystems.rs"]

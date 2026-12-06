@@ -4,6 +4,7 @@ Camber runs on Tokio and exposes two public runtime styles:
 
 1. `http::serve(...)` for the default HTTP server case
 2. `runtime::run(...)` / `runtime::builder().run(...)` for scoped work and runtime configuration
+3. `runtime::local().run(...)` for work that is not `Send`, on the calling thread (see [Local Runtime](#local-runtime))
 
 ## Canonical Entrypoints
 
@@ -63,6 +64,7 @@ unwound.
 
 - `runtime::run(...)` returns `Result<T, RuntimeError>`
 - `RuntimeBuilder::run(...)` returns `Result<T, RuntimeError>`
+- `LocalRuntimeBuilder::run(...)` returns `Result<T, RuntimeError>`
 - `http::serve(...)` returns `Result<(), RuntimeError>`
 
 Camber library APIs do not exit the process. Binaries decide how to render or map errors.
@@ -118,7 +120,7 @@ so it leaves through one `lifecycle failures displaced by an unwinding closure`
 event instead of being dropped. Every failed assertion inside `#[camber::test]`
 takes this path.
 
-A panic in a task **you** spawned with `camber::spawn` or `camber::spawn_async`
+A panic in a task **you** spawned with `camber::spawn`, `camber::spawn_async`, or `camber::spawn_local`
 is delivered on that task's own handle and leaves the runtime result alone.
 Panics never cancel sibling tasks.
 
@@ -246,6 +248,71 @@ Another subscriber may already hold that slot: `camber::logging::init_logging`, 
 stack your application installed. Then no span reaches the exporter, so `run` returns
 `RuntimeError::Config` rather than start. See
 [Logging](logging.md#with-otel_endpoint).
+
+## Local Runtime
+
+`runtime::local()` runs Camber on the calling thread. One thread runs every
+async task, so a task can hold state that is not `Send`, such as
+`Rc<RefCell<_>>`, across `.await`. `runtime::local()` is the same as
+`runtime::builder().local()`. To configure the runtime, call the builder
+setters first, then `.local()`:
+
+```rust
+use camber::{RuntimeError, runtime};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+fn main() -> Result<(), RuntimeError> {
+    let visits = runtime::builder()
+        .shutdown_timeout(Duration::from_secs(10))
+        .local()
+        .run(|| async {
+            let visits = Rc::new(RefCell::new(0_u32));
+            let counter = Rc::clone(&visits);
+            camber::spawn_local(async move { *counter.borrow_mut() += 1 }).await?;
+            let total = *visits.borrow();
+            Ok::<u32, RuntimeError>(total)
+        })??;
+    println!("{visits}");
+    Ok(())
+}
+```
+
+`LocalRuntimeBuilder::run` takes a closure that returns a future. The future
+needs neither `Send` nor `'static`. Camber does the same startup as
+`RuntimeBuilder::run`, then awaits the future on the calling thread. Teardown
+is the same too: the scope drain and its forced stop, resource shutdown, and
+the `RuntimeError::Lifecycle` result. A nested runtime is refused the same way.
+
+A local runtime has one thread, so `worker_threads` has no meaning there.
+`run` refuses a builder that sets it with `RuntimeError::InvalidArgument`.
+
+On a local runtime:
+
+- `camber::spawn_local(future)` admits a `!Send` future to the root scope. See
+  [`spawn_local`](tasks-and-channels.md#spawn_local).
+- `camber::spawn`, `camber::spawn_async`, schedules, and background servers
+  work as they do on the multi-thread runtime. `Send` tasks run on the local
+  thread too, and blocking closures run on Tokio's blocking pool.
+- `MpscSender::send_async` sends from a local task without blocking. See
+  [Async MPSC](tasks-and-channels.md#async-mpsc).
+
+A local task that blocks its thread stalls every local task, timer,
+connection, and `Send` task on that runtime until it returns. Move blocking
+work into `camber::spawn` and await its handle.
+
+Camber refuses the calls that would block the local thread:
+
+- The blocking `http::serve*` terminals return `RuntimeError::Http` anywhere in
+  a local runtime. Use `serve_background` or `serve_async`.
+- `ProxyHealthResource::health_check` returns `RuntimeError::Http` in a local
+  runtime.
+- `MpscSender::send` on the local thread returns
+  `RuntimeError::BlockingInAsyncContext`. A blocking child can still call it.
+- `runtime::block_on` on the local thread panics. Await the future instead.
+  From a blocking child, `runtime::block_on` runs the future, and the local
+  thread drives its timers and IO.
 
 ## Background Servers
 
@@ -388,7 +455,7 @@ teardown callback is reported as blocked rather than being called beside the
 probe that never returned. Keep `health_check` bounded well inside its
 configured deadline, or expect that result.
 
-A forcibly aborted `spawn_async` task's own handle resolves
+A forcibly aborted `spawn_async` or `spawn_local` task's own handle resolves
 `RuntimeError::TaskPanicked("task channel closed")`. `RuntimeError::Cancelled`
 is never a drain outcome. It is delivered only by explicit cancellation:
 `AsyncJoinHandle::cancel()`, which drops the spawned future; `JoinHandle::cancel()`
@@ -432,8 +499,8 @@ accounts then move into the aggregate once, each under its own instance. See
 `runtime::request_shutdown` and `runtime::on_cancel` are no-ops when no runtime
 is established — there is nothing to shut down, and `on_cancel`'s future is
 dropped unpolled. `camber::task::on_shutdown()` observes a signal that can never
-fire, so it never completes. `camber::spawn` and `camber::spawn_async` run
-nothing and their handles yield `RuntimeError::NoRuntime`.
+fire, so it never completes. `camber::spawn`, `camber::spawn_async`, and
+`camber::spawn_local` run nothing and their handles yield `RuntimeError::NoRuntime`.
 
 ## Resource Lifecycle
 
@@ -481,6 +548,10 @@ fn health_check(&self) -> Result<(), RuntimeError> {
 
 `block_on` is for synchronous contexts only — `Resource` impls, message-queue callbacks, and
 the synchronous CLI `run()` closure. Async handlers already have `.await` and must not use it.
+
+On a [local runtime](#local-runtime), `block_on` panics on the local thread, because that
+thread must keep running every task. On the runtime's other threads, such as a
+`camber::spawn` blocking child, it calls `Handle::block_on` without `block_in_place`.
 
 ## Error Handling
 

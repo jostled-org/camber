@@ -1,5 +1,7 @@
 use crate::RuntimeError;
-use crate::runtime_state::{self as runtime, LifecycleSignals, RuntimeInner, ScopeSlot};
+use crate::runtime_state::{
+    self as runtime, CallerThread, LifecycleSignals, RuntimeInner, ScopeSlot,
+};
 use futures_util::FutureExt;
 use result::{TaskResult, TaskResultSender};
 use std::future::{Future, IntoFuture};
@@ -576,33 +578,73 @@ where
         Ok(rt) => rt,
         Err(error) => return AsyncJoinHandle::refused(error),
     };
-
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let cancel = Arc::new(tokio::sync::Notify::new());
-    let body = run_async_task(future, tx, Arc::clone(&cancel));
+    let (body, result, cancel) = user_task(future);
 
     // A refused admission drops `body` unpolled, so the caller's future never
     // runs and the refusal arrives on the handle. The caller holds that handle,
     // so this child's panic is delivered there and leaves the runtime result
     // untouched.
-    admit_user_child(&rt, body, rx, CancelRequest::Drop(cancel))
+    user_handle(rt.admit_async(None, body), result, cancel)
 }
 
-/// Admit one user-owned child's `body` to `runtime`'s root scope, and hand
-/// back the handle that reads `result` and reaches the task through `cancel`.
+/// Spawn a `!Send` future on the local runtime's own thread.
 ///
-/// A refused admission drops `body` unpolled, and the refusal arrives on the
-/// handle.
-fn admit_user_child<F, T>(
-    runtime: &Arc<RuntimeInner>,
-    body: F,
+/// The future may hold `Rc`, `RefCell`, and other state that is not `Send`
+/// across `.await`. Like [`spawn_async`], the task is a child of the runtime's
+/// root scope: the runtime waits for it before `run` returns, a panic reaches
+/// only this handle, and `cancel()` drops the future.
+///
+/// The handle yields `RuntimeError::NoRuntime` with no runtime context,
+/// `RuntimeError::NoLocalRuntime` on a multi-thread runtime or on a thread
+/// other than the local runtime's own, such as a [`spawn`] blocking child, and
+/// `RuntimeError::ScopeClosed` once the scope closes. A refused spawn never
+/// polls the future.
+///
+/// A local task that blocks its thread stops every other task, timer, and
+/// connection of the runtime until it returns.
+pub fn spawn_local<F, T>(future: F) -> AsyncJoinHandle<T>
+where
+    F: Future<Output = T> + 'static,
+    T: 'static,
+{
+    // Context first, for the reason `spawn_async` gives.
+    let rt = match runtime::runtime_context() {
+        Ok(rt) => rt,
+        Err(error) => return AsyncJoinHandle::refused(error),
+    };
+    let (body, result, cancel) = user_task(future);
+    user_handle(rt.admit_local(body), result, cancel)
+}
+
+/// Build one user-owned task: the body to admit, the channel its handle reads,
+/// and the cancellation its handle fires.
+///
+/// The body is `Send` exactly when `future` and its output are, so both spawn
+/// forms build their task here.
+fn user_task<F, T>(
+    future: F,
+) -> (
+    impl Future<Output = ()> + use<F, T>,
+    tokio::sync::oneshot::Receiver<Result<T, RuntimeError>>,
+    CancelRequest,
+)
+where
+    F: Future<Output = T>,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    let body = run_async_task(future, tx, Arc::clone(&cancel));
+    (body, rx, CancelRequest::Drop(cancel))
+}
+
+/// The handle for one user-owned child: it reads `result` and reaches the task
+/// through `cancel`, or it carries the refusal `admission` returned.
+fn user_handle<T>(
+    admission: Result<(), RuntimeError>,
     result: tokio::sync::oneshot::Receiver<Result<T, RuntimeError>>,
     cancel: CancelRequest,
-) -> AsyncJoinHandle<T>
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    match runtime.admit_async(None, body) {
+) -> AsyncJoinHandle<T> {
+    match admission {
         Ok(()) => AsyncJoinHandle {
             source: AsyncJoinSource::Task(result),
             cancel: Some(cancel),
@@ -633,7 +675,11 @@ where
     let body = async move {
         report_dropped_result(tx.send(catch_panic_async(future).await), "async");
     };
-    admit_user_child(runtime, body, rx, CancelRequest::Stop(stop))
+    user_handle(
+        runtime.admit_async(None, body),
+        rx,
+        CancelRequest::Stop(stop),
+    )
 }
 
 /// Admit one Camber-owned perpetual loop to a NAMED runtime's root scope,
@@ -935,7 +981,10 @@ where
 /// that runtime keeps running. A current-thread runtime has no second thread to
 /// hand anything to, so a wait there would stop the only thing that could ever
 /// end it: those callers are refused before they wait rather than deadlocked by
-/// one.
+/// one. A Camber local runtime is the one current-thread runtime whose threads
+/// Camber can tell apart. Its own thread is refused. Its other threads, such as
+/// a blocking child, wait in place, because the local thread keeps driving the
+/// runtime that ends the wait.
 ///
 /// Held apart from `block_in_place`, which is total and answers "run this off
 /// the poll path" — and which only the DNS-01 build compiles.
@@ -944,10 +993,15 @@ pub(crate) fn wait_blocking<F, T>(wait: F) -> Result<T, RuntimeError>
 where
     F: FnOnce() -> T,
 {
-    match tokio::runtime::Handle::try_current().map(|handle| handle.runtime_flavor()) {
-        Err(_) => Ok(wait()),
-        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => Ok(tokio::task::block_in_place(wait)),
-        Ok(_) => Err(RuntimeError::BlockingInAsyncContext),
+    let flavor = tokio::runtime::Handle::try_current().map(|handle| handle.runtime_flavor());
+    match (runtime::caller_thread(), flavor) {
+        (CallerThread::LocalOther, _) | (CallerThread::Unconstrained, Err(_)) => Ok(wait()),
+        (CallerThread::Unconstrained, Ok(tokio::runtime::RuntimeFlavor::MultiThread)) => {
+            Ok(tokio::task::block_in_place(wait))
+        }
+        (CallerThread::LocalOwner, _) | (CallerThread::Unconstrained, Ok(_)) => {
+            Err(RuntimeError::BlockingInAsyncContext)
+        }
     }
 }
 
@@ -990,8 +1044,7 @@ async fn run_async_task<F, T>(
     tx: tokio::sync::oneshot::Sender<Result<T, RuntimeError>>,
     cancel: Arc<tokio::sync::Notify>,
 ) where
-    F: Future<Output = T> + Send + 'static,
-    T: Send + 'static,
+    F: Future<Output = T>,
 {
     let result = tokio::select! {
         biased;
