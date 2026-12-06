@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0](https://github.com/jostled-org/camber/compare/camber-cli-v0.13.3...camber-cli-v0.14.0) - 2026-12-06
+
+### Fixed
+
+- [**breaking**] correct runtime defects and drop error variants nothing produces
+
 ## [0.13.3](https://github.com/jostled-org/camber/compare/camber-cli-v0.13.2...camber-cli-v0.13.3) - 2026-12-05
 
 ### Other
