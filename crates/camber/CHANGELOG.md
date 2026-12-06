@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0](https://github.com/jostled-org/camber/compare/camber-v0.16.0...camber-v0.17.0) - 2026-12-06
+
+### Fixed
+
+- [**breaking**] correct runtime defects and drop error variants nothing produces
+
+### Other
+
+- correct the nats ws:// telemetry, redirect, and cron comments
+
 ## [0.16.0](https://github.com/jostled-org/camber/compare/camber-v0.15.2...camber-v0.16.0) - 2026-12-05
 
 ### Other
