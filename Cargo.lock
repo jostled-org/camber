@@ -788,7 +788,7 @@ dependencies = [
 
 [[package]]
 name = "camber"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "allocation-counter",
  "arc-swap",
@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "camber-cli"
-version = "0.13.3"
+version = "0.14.0"
 dependencies = [
  "camber",
  "clap",
