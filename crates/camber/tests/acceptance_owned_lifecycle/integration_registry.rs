@@ -26,7 +26,7 @@ use camber::__private::FORCED_JOIN_GRACE;
 use camber::runtime_test_support::{
     IntegrationEntryObserver, IntegrationEntryState, IntegrationErrorDriver,
     IntegrationLifecycleProbe, IntegrationProbeHandle, OperationWaiter, ParticipantDisposition,
-    RuntimeController, runtime_schedule,
+    ProbeOperation, RuntimeController, runtime_schedule,
 };
 use camber::{
     IntegrationError, IntegrationFailure, IntegrationKind, IntegrationOperation,
@@ -905,5 +905,99 @@ fn abandoned_failure_transfers_once_before_resources() -> Row {
         }
     }
     expect_settled_after_run(&observer)?;
+    witness.expect_saw_settled()
+}
+
+#[test]
+fn unsubmitted_operations_leave_their_entry_unforced() {
+    run_rows(&[
+        (
+            "an operation dropped unsubmitted leaves a clean close",
+            unsubmitted_drop_leaves_a_clean_close,
+        ),
+        (
+            "a refused launch leaves a clean settlement",
+            refused_launch_leaves_a_clean_settlement,
+        ),
+    ]);
+}
+
+/// Admit one operation of `handle` before its work exists, or fail the row
+/// naming the refusal.
+fn admitted_operation(handle: &IntegrationProbeHandle) -> Result<ProbeOperation, String> {
+    handle
+        .admit_operation()
+        .map_err(|error| format!("the operation was refused: {error:?}"))
+}
+
+/// An operation dropped before its work was submitted sent nothing, so it
+/// does not mark its entry forced: a later clean close settles completed.
+fn unsubmitted_drop_leaves_a_clean_close() -> Row {
+    let witness = OrderWitness::default();
+    let mut published = Published::default();
+
+    let run = run_row(&witness, || {
+        let handle = admitted(IntegrationKind::Nats)?;
+        publish(&mut published, &handle);
+        witness.watch(&handle.observer());
+        drop(admitted_operation(&handle)?);
+        let closed = row_bounded("the clean close", handle.close())?;
+        expect_eq(
+            "the clean close",
+            closed.map_err(|error| error.to_string()),
+            Ok(()),
+        )
+    });
+
+    clean_teardown(&run.outcome, "the clean close")?;
+    let (id, observer) = published_entry(published)?;
+    expect_settled_after_run(&observer)?;
+    expect_settled_as(
+        &run.controller,
+        IntegrationKind::Nats,
+        id,
+        &[ParticipantDisposition::Completed],
+    )?;
+    witness.expect_saw_settled()
+}
+
+/// A launch the closed root scope refuses drops the task that held the
+/// admitted operation unpolled. That drop is the caller's refusal, not a
+/// forced stop's, so the entry settles completed.
+///
+/// The operation is admitted before the graceful stop, so only the root
+/// scope, not the entry, can refuse its launch.
+fn refused_launch_leaves_a_clean_settlement() -> Row {
+    let witness = OrderWitness::default();
+    let mut published = Published::default();
+
+    let run = run_row(&witness, || {
+        let handle = admitted(IntegrationKind::Sqs)?;
+        publish(&mut published, &handle);
+        let observer = handle.observer();
+        witness.watch(&observer);
+        let operation = admitted_operation(&handle)?;
+        runtime::request_shutdown();
+        row_bounded("the graceful stop's closing commit", observer.closing())?;
+        let refused = operation.submit(instant_work());
+        expect(
+            &format!(
+                "the launch was not refused by the closed root scope: {:?}",
+                refused.as_ref().err()
+            ),
+            matches!(refused, Err(RuntimeError::ScopeClosed)),
+        )?;
+        row_bounded("the entry settlement", observer.settled())
+    });
+
+    clean_teardown(&run.outcome, "the graceful stop")?;
+    let (id, observer) = published_entry(published)?;
+    expect_settled_after_run(&observer)?;
+    expect_settled_as(
+        &run.controller,
+        IntegrationKind::Sqs,
+        id,
+        &[ParticipantDisposition::Completed],
+    )?;
     witness.expect_saw_settled()
 }

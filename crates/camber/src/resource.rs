@@ -47,7 +47,9 @@ pub trait Resource: Send + Sync + 'static {
     /// Must be non-blank and unique across one runtime's registrations. It is
     /// the only identity a `/health` entry, an operator event, and a lifecycle
     /// failure have for this resource, so a registration that breaks either
-    /// rule is refused before the runtime is established.
+    /// rule is refused before the runtime is established. Both rules compare
+    /// the name with leading and trailing whitespace trimmed, so `"db"` and
+    /// `" db"` are duplicates. Reports show the name as returned here.
     fn name(&self) -> &str;
 
     /// Check whether the resource is healthy. Called once before the service

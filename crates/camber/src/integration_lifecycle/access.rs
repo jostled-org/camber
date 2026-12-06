@@ -371,13 +371,12 @@ impl AdmittedOperation {
         let work = build(waiter_gone.clone(), cleanup);
         let retained = Retained {
             account,
-            guard,
             waiter_gone,
             stopping: LifecycleSignals::from_runtime(&runtime),
         };
         launched(
             runtime.admit_async(None, operate_retained(work, retained, delivery, handed)),
-            owed,
+            Claim { owed, guard },
             handoff,
         )?;
         Ok(OperationWaiter::new(receiver, kind, operation, instance))
@@ -423,7 +422,7 @@ impl AdmittedOperation {
         ) = self.registering();
         let stopping = LifecycleSignals::from_runtime(&runtime);
         // Only a forced stop drops the calling task mid-work.
-        let owed = owed_handed_off(owed);
+        let Claim { owed, guard } = Claim { owed, guard }.handed_off();
         let finished = build(cleanup).await;
         let result = settle_work(finished, account, owed, stopping.is_fired())
             .map_err(PublishedFailure::receive);
@@ -441,7 +440,7 @@ impl AdmittedOperation {
         W: Future<Output = Result<T, IntegrationError>> + Send + 'static,
     {
         let (delivery, receiver) = oneshot::channel();
-        let (handoff, owed) = oneshot::channel();
+        let (handoff, handed) = oneshot::channel();
         let abandoned = Abandonment {
             mark,
             unknown: cut_short(self.kind, self.operation),
@@ -449,9 +448,12 @@ impl AdmittedOperation {
         launched(
             self.runtime.admit_async(
                 None,
-                operate(work, self.account, self.guard, delivery, abandoned, owed),
+                operate(work, self.account, delivery, abandoned, handed),
             ),
-            self.owed,
+            Claim {
+                owed: self.owed,
+                guard: self.guard,
+            },
             handoff,
         )?;
         Ok(OperationWaiter::new(
@@ -463,30 +465,47 @@ impl AdmittedOperation {
     }
 }
 
-/// The terminal of work its task now owns: only a forced stop can drop that
-/// work unsettled.
-fn owed_handed_off(owed: OwedTerminal) -> OwedTerminal {
-    owed.dropped_by_stop()
+/// What an operation's task takes over once it owns the work: the terminal
+/// the operation owes and its claim on the entry.
+struct Claim {
+    owed: OwedTerminal,
+    guard: OperationGuard,
 }
 
-/// Hand the owed terminal to the operation task `launch` admitted, or report
-/// the launch's refusal as the operation's terminal.
+impl Claim {
+    /// The claim of work its task now owns: only a forced stop can drop that
+    /// work unsettled.
+    fn handed_off(self) -> Self {
+        Self {
+            owed: self.owed.dropped_by_stop(),
+            guard: self.guard.handed_off(),
+        }
+    }
+}
+
+/// Hand the claim to the operation task `launch` admitted, or report the
+/// launch's refusal as the operation's terminal.
 ///
-/// The terminal crosses only once the launch is confirmed: a refused launch
-/// drops the task unpolled, and its refusal is the caller's, not a stop's.
-/// A task the stop already dropped drops the terminal with it.
+/// The claim crosses only once the launch is confirmed: a refused launch
+/// drops the task unpolled, and its refusal is the caller's, not a stop's,
+/// so the operation ends unsubmitted. A task the stop already dropped drops
+/// the claim with it.
 fn launched(
     launch: Result<(), RuntimeError>,
-    owed: OwedTerminal,
-    handoff: oneshot::Sender<OwedTerminal>,
+    claim: Claim,
+    handoff: oneshot::Sender<Claim>,
 ) -> Result<(), RuntimeError> {
     match launch {
         Ok(()) => {
-            drop(handoff.send(owed_handed_off(owed)));
+            drop(handoff.send(claim.handed_off()));
             Ok(())
         }
         Err(error) => {
+            let Claim { owed, guard } = claim;
             owed.refused(&error);
+            // Ended after the refusal is reported, so the entry cannot
+            // settle first.
+            drop(guard);
             Err(error)
         }
     }
@@ -631,15 +650,16 @@ enum Delivery<T> {
 async fn operate<T, W>(
     work: W,
     account: OperationAccount,
-    guard: OperationGuard,
     mut delivery: oneshot::Sender<Delivery<T>>,
     abandoned: Abandonment,
-    owed: oneshot::Receiver<OwedTerminal>,
+    handed: oneshot::Receiver<Claim>,
 ) where
     W: Future<Output = Result<T, IntegrationError>>,
 {
     // Sent once the launch is confirmed; the launcher always sends it.
-    let Ok(owed) = owed.await else { return };
+    let Ok(Claim { owed, guard }) = handed.await else {
+        return;
+    };
     let finished = tokio::select! {
         biased;
         finished = crate::task::catch_panic_async(work) => finished,
@@ -657,7 +677,6 @@ async fn operate<T, W>(
 #[cfg(feature = "dns01")]
 struct Retained {
     account: OperationAccount,
-    guard: OperationGuard,
     /// Fired when the waiter drops: the work's cancellation request.
     waiter_gone: LatchSignal,
     /// The signals of the runtime that admitted the operation.
@@ -677,18 +696,19 @@ async fn operate_retained<T, W>(
     work: W,
     retained: Retained,
     mut delivery: oneshot::Sender<Delivery<T>>,
-    owed: oneshot::Receiver<OwedTerminal>,
+    handed: oneshot::Receiver<Claim>,
 ) where
     W: Future<Output = Result<T, IntegrationError>>,
 {
     let Retained {
         account,
-        guard,
         waiter_gone,
         stopping,
     } = retained;
     // Sent once the launch is confirmed; the launcher always sends it.
-    let Ok(owed) = owed.await else { return };
+    let Ok(Claim { owed, guard }) = handed.await else {
+        return;
+    };
     let mut work = std::pin::pin!(crate::task::catch_panic_async(work));
     let finished = loop {
         tokio::select! {

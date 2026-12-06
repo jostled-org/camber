@@ -130,11 +130,64 @@ impl HostRouter {
 
     /// Register a router for a specific host name.
     ///
-    /// Host matching is case-insensitive.
+    /// Host matching is case-insensitive, and a request's port is ignored. The
+    /// host is a bare name or a bracketed IPv6 literal such as `[::1]`. Two
+    /// names that differ only in ASCII case are the same host.
+    ///
+    /// These are programmer errors, refused by the terminal `serve*` call with
+    /// [`RuntimeError::InvalidArgument`] naming the lowercased host, before it
+    /// binds or serves: a host no request can select, because it is not a
+    /// valid authority (empty, `[::1` or `user@a.test`) or carries a port
+    /// (`a.test:8080` or `[::1]:8080`), and a host added more than once.
     pub fn add(&mut self, host: &str, router: Router) -> &mut Self {
         let normalized: Box<str> = host.to_ascii_lowercase().into_boxed_str();
         self.hosts.push((normalized, router));
         self
+    }
+
+    /// Refuse a host table that leaves a registered child unreachable or
+    /// ambiguous.
+    pub(super) fn refuse_unservable_hosts(&self) -> Result<(), RuntimeError> {
+        self.refuse_unreachable_hosts()?;
+        self.refuse_duplicate_hosts()
+    }
+
+    /// Refuse a host that request lookup can never produce.
+    ///
+    /// Lookup answers an authority [`is_valid_host`] rejects before it
+    /// searches, and strips a valid one's port with [`strip_host_port`]. A key
+    /// either step would refuse or change never matches a request.
+    fn refuse_unreachable_hosts(&self) -> Result<(), RuntimeError> {
+        match self
+            .hosts
+            .iter()
+            .map(|(host, _)| host.as_ref())
+            .find(|host| is_unreachable_key(host))
+        {
+            Some(host) => Err(RuntimeError::InvalidArgument(
+                format!(
+                    "host {host:?} can never match a request: a HostRouter host is a valid \
+                     host name or bracketed IPv6 literal with no port"
+                )
+                .into_boxed_str(),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Refuse a host that more than one [`add`](Self::add) registered.
+    ///
+    /// Lookup searches the sorted host table for one key, so two equal keys
+    /// would leave the selected child unspecified.
+    fn refuse_duplicate_hosts(&self) -> Result<(), RuntimeError> {
+        let mut names: Vec<&str> = self.hosts.iter().map(|(host, _)| host.as_ref()).collect();
+        names.sort_unstable();
+        match names.windows(2).find_map(repeated_name) {
+            Some(host) => Err(RuntimeError::InvalidArgument(
+                format!("host {host:?} is added to the HostRouter more than once").into_boxed_str(),
+            )),
+            None => Ok(()),
+        }
     }
 
     /// Set the fallback router used when no host-specific router matches.
@@ -196,6 +249,19 @@ pub(super) struct FrozenHostRouter {
     mapper: Option<Arc<RejectionMapper>>,
     /// The resolved budgets a request runs under when no child claims it.
     budgets: RouteBudgets,
+}
+
+/// Whether request lookup can never select this stored host key.
+fn is_unreachable_key(host: &str) -> bool {
+    !is_valid_host(host) || strip_host_port(host) != host
+}
+
+/// The name a pair of adjacent sorted host names repeats, if it does.
+fn repeated_name<'a>(pair: &[&'a str]) -> Option<&'a str> {
+    match pair {
+        [first, second] if first == second => Some(first),
+        _ => None,
+    }
 }
 
 /// Reject values that are not an HTTP authority.

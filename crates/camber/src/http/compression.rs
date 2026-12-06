@@ -10,12 +10,7 @@ use std::io::Write;
 /// Minimum response body size (in bytes) to apply compression.
 const MIN_COMPRESS_SIZE: usize = 1024;
 
-/// Create compression middleware that gzips eligible text responses.
-///
-/// Negotiates encoding via `Accept-Encoding`. Compresses responses with
-/// text content types (`text/*`, `application/json`, `application/xml`)
-/// that exceed 1KB. Skips binary responses, small responses, and
-/// requests that don't accept gzip.
+/// Whether the request lists `gzip` in `Accept-Encoding`.
 fn accepts_gzip(req: &Request) -> bool {
     match req.header("accept-encoding") {
         Some(val) => val
@@ -27,8 +22,12 @@ fn accepts_gzip(req: &Request) -> bool {
 
 /// Create middleware that applies gzip compression to eligible responses.
 ///
-/// Compression is enabled only when the request advertises `gzip` support and
-/// the response is an unencoded text-like payload larger than 1 KB.
+/// Compression is enabled only when the request lists `gzip` in
+/// `Accept-Encoding`, and the response has no `Content-Encoding`, a text
+/// content type (`text/*`, `application/json`, or `application/xml`), and a
+/// body of at least 1 KiB. A compressed response keeps its status and its
+/// other headers. It loses `Content-Length` and gains
+/// `Content-Encoding: gzip` and `Vary: Accept-Encoding`.
 pub fn auto() -> impl Fn(&Request, Next) -> ResponseFuture + Send + Sync + 'static {
     move |req, next| {
         let accepts_gzip = accepts_gzip(req);
@@ -81,31 +80,24 @@ fn try_compress(resp: Response) -> Response {
     }
 }
 
-/// Headers that must not be copied from the original response.
-/// Content-Type is preserved from the original but must not be duplicated.
-/// Content-Length is invalidated by compression.
-/// X-Content-Type-Options is not set by the original response builder.
-fn is_gzip_skip_header(name: &str) -> bool {
-    name.eq_ignore_ascii_case("Content-Length")
+/// Gzip one body.
+fn gzip(body: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::with_capacity(body.len() / 2), Compression::fast());
+    encoder.write_all(body)?;
+    encoder.finish()
 }
 
+/// Encode the body in place, so the response keeps its status and provenance.
+///
+/// `Content-Length` is dropped because the encoded body has a different
+/// length. Every other header stays as the response set it.
 fn compress_gzip(resp: Response) -> Response {
-    let body = resp.body_bytes();
-    let mut encoder = GzEncoder::new(Vec::with_capacity(body.len() / 2), Compression::fast());
-
-    match encoder.write_all(body).and_then(|()| encoder.finish()) {
-        Ok(compressed) => {
-            let status = resp.status();
-            let mut headers: Vec<HeaderPair> = resp
-                .headers()
-                .iter()
-                .filter(|(k, _)| !is_gzip_skip_header(k))
-                .cloned()
-                .collect();
-            headers.push((Cow::Borrowed("Content-Encoding"), Cow::Borrowed("gzip")));
-            headers.push((Cow::Borrowed("Vary"), Cow::Borrowed("Accept-Encoding")));
-            Response::new(status, Bytes::from(compressed), headers)
-        }
+    match gzip(resp.body_bytes()) {
+        Ok(compressed) => resp
+            .with_body(Bytes::from(compressed))
+            .without_header("Content-Length")
+            .with_static_header("Content-Encoding", Cow::Borrowed("gzip"))
+            .with_static_header("Vary", Cow::Borrowed("Accept-Encoding")),
         Err(err) => {
             tracing::error!(%err, "gzip compression failed");
             resp

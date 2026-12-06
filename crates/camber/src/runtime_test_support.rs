@@ -32,7 +32,9 @@ pub use integration_errors::IntegrationErrorDriver;
 #[doc(hidden)]
 pub use integration_lifecycle::ProbeCleanup;
 #[doc(hidden)]
-pub use integration_lifecycle::{IntegrationLifecycleProbe, IntegrationProbeHandle};
+pub use integration_lifecycle::{
+    IntegrationLifecycleProbe, IntegrationProbeHandle, ProbeOperation,
+};
 #[cfg(feature = "nats")]
 #[doc(hidden)]
 pub use nats_ack::{NatsAckProbe, NatsAckReceiver, NatsAckSnapshot};
@@ -1102,6 +1104,34 @@ pub async fn wait_scope_closing() {
 #[doc(hidden)]
 pub fn admit_signal_watcher_for_test() -> Result<(), RuntimeError> {
     crate::runtime::admit_signal_watcher(&crate::runtime::runtime_context()?)
+}
+
+/// Admit a cron schedule that reads a test-supplied wall clock instead of
+/// `SystemTime::now`.
+///
+/// No test can step the system clock, so a test cannot otherwise move the wall
+/// clock under a waiting cron loop. This entry calls the function
+/// `schedule::cron` calls, with `clock` in place of `SystemTime::now`: the
+/// parse, the exhaustion check, the admission, and the loop are production's.
+/// The clock decides what time the loop reads and nothing else; the loop still
+/// waits on Tokio's timer.
+///
+/// # Errors
+///
+/// The errors of `schedule::cron`: `Schedule` for an expression that does not
+/// parse or names no occurrence after `clock()`, `NoRuntime` with no runtime
+/// context, and `ScopeClosed` once admission has closed.
+#[doc(hidden)]
+pub fn admit_cron_for_test<C, F>(
+    expr: &str,
+    clock: C,
+    f: F,
+) -> Result<crate::schedule::ScheduleHandle, RuntimeError>
+where
+    C: Fn() -> std::time::SystemTime + Send + Sync + 'static,
+    F: Fn() + Send + 'static,
+{
+    crate::schedule::cron_on_clock(expr, clock, f)
 }
 
 /// Admit the ACME renewal loop the runtime uses, driven by a scripted event

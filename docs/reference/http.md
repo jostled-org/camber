@@ -94,9 +94,11 @@ Neither reads a body byte or reaches the handler, and neither re-enters the
 policy.
 
 Routes that consume no body never reach the policy: WebSocket upgrades on a
-direct or proxied route, GET SSE, gRPC, internal routes, and routing terminals.
-They acquire no body permit and read no payload byte through body admission.
-POST SSE routes collect their body under the buffered admission limit.
+direct or proxied route, blocking SSE (`get_sse` and `get_sse_with_budget`),
+gRPC, internal routes, and routing terminals. They acquire no body permit and
+read no payload byte through body admission. Async SSE routes (`get_sse_async`,
+`post_sse`, and their `_with_budget` forms) collect their body under the
+buffered admission limit, so the policy decides them in `Buffered` mode.
 
 #### Route Modes
 
@@ -308,7 +310,7 @@ so each one taken earlier keeps the bytes alive after the place returns.
 | `PeerDisconnect` | the peer closed the connection, or the transport failed |
 | `StreamReset` | this request ended early while its connection stayed live |
 
-The signal is `Send + Sync + Clone`, and every clone resolves to the same cause. The first transition wins, and when more than one condition applies the causes resolve in the order above. `Completed` is set eagerly, before the drop that resolves the other three, so it outranks them; among the drop-resolved rows a shutdown that races a peer close reports `ServerShutdown`, and `StreamReset` is the residual — the connection is live, nothing is shutting down, and no completion was recorded. An HTTP/2 `RST_STREAM` is its canonical source, but any request that ends without producing its response over a live connection lands there on either protocol version, a panicking handler included.
+The signal is `Send + Sync + Clone`, and every clone resolves to the same cause. The first transition wins, and when more than one condition applies the causes resolve in the order above. `Completed` is set eagerly, before the drop that resolves the other three, so it outranks them; among the drop-resolved rows a shutdown that races a peer close reports `ServerShutdown`, and `StreamReset` is the residual — the connection is live, nothing is shutting down, and no completion was recorded. An HTTP/2 `RST_STREAM` is its canonical source, but any request that ends without producing its response over a live connection lands there on either protocol version. A panicking handler is one of those requests; see [Handler panics](#handler-panics).
 
 **`PeerDisconnect` cannot tell a half-close from a full one.** Read EOF is what marks the connection terminating, and a client that sends its request and then calls `shutdown(WR)` produces exactly that EOF while it waits for the answer. A completed response wins the table, so this reaches one case: a handler still producing its response observes `PeerDisconnect` while a live client is still waiting for it. The transport offers no clean way to separate the two, so this is a limit of the signal rather than a case it discriminates.
 
@@ -371,6 +373,18 @@ All constructors return `Result<Response, RuntimeError>`.
 - `Result<Response, RuntimeError>`
 
 That lets handlers return either directly. The conversion is fallible: it carries a handler error to the router's rejection boundary instead of turning it into a response on the spot. See [Error Handling](error.md#handler-behavior) for the answers that boundary gives.
+
+### Handler panics
+
+A panic is not a handler error. No rejection boundary or mapper sees it, and the
+peer gets no response. Camber catches the unwind around the request's middleware
+and handler, and records it as one ERROR event, `HTTP handler panicked`, with the
+panic payload. The request's `on_disconnect()` signal resolves `StreamReset`.
+
+The panic ends only that request's transport. On HTTP/1, Camber closes the
+connection. On HTTP/2, Camber resets the stream, and the connection carries its
+other streams. The server is not stopped: it keeps accepting connections, and the
+panic does not become its result.
 
 ## Rejections
 
@@ -611,7 +625,11 @@ owns payload-byte admission. A proxy registration's own upload maximum narrows t
 `diagnostics()` records each explicit setting that resolution narrowed, with its
 layer, `PolicyDimension`, configured value, effective value, and limiting layers.
 An explicit outer value, the hard cap, or the runtime shutdown deadline can narrow
-a setting. A default never produces a diagnostic. Startup also emits each one as
+a setting. At the route layer, the router's resolved request-body ceiling narrows
+a proxy registration's upload maximum. That ceiling can be the eight MiB default,
+so a proxy upload maximum above eight MiB under a router with no
+`max_request_body` produces a diagnostic. A setting left at its default never
+produces a diagnostic of its own. Startup also emits each one as
 a `camber.http.policy.narrowed` warning with the fields `layer`, `dimension`,
 `configured`, `effective`, and `limiting_layers`.
 
@@ -733,7 +751,10 @@ is sent. Such a refusal has no sent status, so it records one `rejection respons
 sent` event instead, carrying the same identity, category, and private cause under a
 `mapped_status` field naming what policy had chosen. It has no `status` field, and
 `http_rejections_total` does not move for it: that counter is labelled by the status the
-peer received, and the peer received the other answer.
+peer received, and the peer received the other answer. A frame that only
+re-encodes the mapped answer does not replace it. When `compression::auto()`
+gzips a mapped refusal, the refusal records `request rejected` and moves
+`http_rejections_total` under the status the peer received.
 
 Each request also records one `request completed` event carrying the same identifier
 and the same sent status. For a replaced refusal that event, and `http_requests_total`,
@@ -1174,6 +1195,8 @@ sender alone ends it with `SendersDropped`. Letting go of the whole connection �
 both halves, or the `WsConn` itself — is `SendersDropped`, not `ReceiverDropped`:
 an application that released everything is done producing rather than refusing to
 read, so the frames it already admitted are drained to the peer before the close.
+A peer frame that arrives after the whole release has no receiver to take it.
+Camber discards that frame, and the cause stays `SendersDropped`.
 
 The cause fixes what happens to the frames each queue still holds:
 
@@ -1227,7 +1250,7 @@ together:
 | What the server had committed when the endpoints closed | The callback may finish until |
 |---|---|
 | Nothing: a peer, direction-owner, or transport terminal | that close, plus the fixed 100 ms forced-join grace |
-| A graceful stop | the later of the shutdown deadline and that close, plus that same 100 ms |
+| A graceful stop | the later of the shutdown deadline and that close plus 100 ms; no grace is added to the shutdown deadline |
 | A cancellation | that close, plus that same 100 ms |
 | An expired shutdown deadline | that close, plus that same 100 ms |
 
@@ -1635,6 +1658,20 @@ let listener = camber::net::listen("0.0.0.0:8080")?;
 http::serve_hosts(listener, hosts)?;
 ```
 
+Host matching ignores ASCII case and the request's port. Write a host as a bare
+name or a bracketed IPv6 literal such as `[::1]`.
+
+`add` itself checks nothing. The terminal `serve*` call refuses two kinds of host
+table with `RuntimeError::InvalidArgument`, which names the lowercased host:
+
+- a host added more than once, after lowercasing, such as `A.test` and `a.test`
+- a host no request can select: an empty host, a host that is not a valid
+  authority (`[::1` or `user@a.test`), or a host with a port (`a.test:8080` or
+  `[::1]:8080`)
+
+`ServerBuilder::serve(addr)` refuses before it binds `addr`. The other terminals
+refuse before they serve the listener you bound.
+
 ## Background Server Lifecycle
 
 The four `serve_background*` functions return `Result<ServerHandle, RuntimeError>`.
@@ -1657,10 +1694,19 @@ completion.await?;
 - `ServerHandleFuture::shutdown(&self)` and `ServerHandleFuture::cancel(&self)` keep control available after `join`.
 - Awaiting `ServerHandle` is the same concrete path as `join` and returns one flat `Result<(), RuntimeError>`.
 
-Both owner forms are armed. `Drop` records `Abort` before releasing the control
-sender. Dropping a handle or pending future therefore requests forced shutdown;
-the independently running supervisor retains and joins its owned tasks. Polling
-a ready `ServerHandleFuture` disarms this Drop behavior before returning the
+A `ServerHandleFuture` from `serve_async*` is different. It holds no stop
+authority, so its `shutdown()` and `cancel()` do nothing. The future is the
+server itself: dropping it commits no stop phase, and it aborts every
+connection task the server owns. Only a future from `ServerHandle` carries the
+controls and the armed `Drop` below.
+
+Both owner forms from `serve_background*` are armed. Dropping a handle or a
+pending future abandons the server: `Drop` commits the forced stop phase and
+then publishes `Abort` to the server. The independently running supervisor
+retains and joins its owned tasks. An abandoned server is not a cancelled one.
+`cancel()` gives up the rest of the aggregate shutdown deadline, but an
+abandoned server keeps that time in its forced window. Polling a ready
+`ServerHandleFuture` disarms this `Drop` behavior before it returns the
 immutable result. A control request after result completion is a no-op.
 
 A successful join proves that each owned accepted transport, connection permit,

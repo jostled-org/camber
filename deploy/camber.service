@@ -15,6 +15,9 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+# systemd creates /var/lib/camber before it builds the sandbox;
+# ReadWritePaths refuses to start the unit if the path is missing.
+StateDirectory=camber
 ReadWritePaths=/var/lib/camber
 
 # Allow binding to privileged ports (443)

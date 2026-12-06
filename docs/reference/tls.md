@@ -28,14 +28,14 @@ Use `build_tls_config_from_resolver(...)` when you already have the resolver sta
 
 ## Outbound TLS Connections
 
-Use `tls::connect(addr, server_name)` for a default client config built from the system root store:
+Use `tls::connect(addr, server_name)` for a default client config. It trusts the Mozilla root bundle compiled into Camber through the `webpki-roots` crate, not the operating system's trust store:
 
 ```rust
 let mut stream = camber::tls::connect("example.com:443", "example.com").await?;
 stream.write_all(b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n").await?;
 ```
 
-Use `connect_with(addr, server_name, config)` when you need a custom rustls `ClientConfig`.
+Use `connect_with(addr, server_name, config)` when you need a custom rustls `ClientConfig`. A private CA that you installed in the operating system's trust store is not trusted by `connect`. To trust it, add its root to the `ClientConfig` you pass to `connect_with`.
 
 Both return `camber::net::TlsStream`.
 

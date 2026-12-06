@@ -2,11 +2,11 @@
 
 use super::connection::{self, Connection};
 use crate::mq::limits::{
-    DEFAULT_COUNT, QueueLimits, check_setting, invalid_config, invalid_setting, validate_count,
+    DEFAULT_COUNT, QueueLimits, check_setting, invalid_config, validate_count,
 };
+use crate::mq::redaction::without_userinfo;
 use crate::{IntegrationError, IntegrationKind, RuntimeError};
-use async_nats::{ServerAddr, ToServerAddrs};
-use std::borrow::Cow;
+use async_nats::ServerAddr;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +19,7 @@ const MAX_STREAM_NAME: usize = 255;
 /// Setters consume the builder. Nothing is checked until [`Self::connect`],
 /// which validates the whole configuration before it creates an SDK client.
 /// Publishing is Core NATS unless [`Self::acknowledged_publishing`] names a
-/// stream. Its `Debug` rendering replaces the userinfo of every server URL.
+/// stream. Its `Debug` rendering replaces the userinfo of its URL.
 #[derive(Clone)]
 #[must_use]
 pub struct NatsBuilder {
@@ -34,7 +34,7 @@ pub struct NatsBuilder {
 
 /// A validated configuration, ready to construct an SDK client from.
 pub(super) struct NatsSettings {
-    pub(super) servers: Box<[ServerAddr]>,
+    pub(super) server: ServerAddr,
     pub(super) limits: QueueLimits,
     pub(super) subscription_capacity: usize,
     pub(super) client_capacity: usize,
@@ -191,9 +191,9 @@ impl NatsBuilder {
         if let Some(stream) = &self.acknowledged_stream {
             check_setting(kind, "acknowledged_publishing", valid_stream_name(stream))?;
         }
-        let servers = parse_servers(&self.url)?;
+        let server = parse_server(&self.url)?;
         Ok(NatsSettings {
-            servers,
+            server,
             limits: self.limits,
             subscription_capacity: self.subscription_capacity,
             client_capacity: self.client_capacity,
@@ -204,40 +204,17 @@ impl NatsBuilder {
 }
 
 impl fmt::Debug for NatsBuilder {
-    /// Renders every server without its credentials.
+    /// Renders the URL without its userinfo. The SDK reads the whole URL as
+    /// one server address, so the rendering splits nothing either.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NatsBuilder")
-            .field("url", &RedactedServers(&self.url))
+            .field("url", &without_userinfo(&self.url))
             .field("limits", &self.limits)
             .field("subscription_capacity", &self.subscription_capacity)
             .field("client_capacity", &self.client_capacity)
             .field("max_subscriptions", &self.max_subscriptions)
             .field("acknowledged_stream", &self.acknowledged_stream)
             .finish()
-    }
-}
-
-/// A comma-separated server list, rendered without any URL's userinfo.
-struct RedactedServers<'a>(&'a str);
-
-impl fmt::Debug for RedactedServers<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let servers: Box<[Cow<'_, str>]> = self.0.split(',').map(without_userinfo).collect();
-        fmt::Debug::fmt(&servers.join(","), f)
-    }
-}
-
-/// `server` with the userinfo of its authority replaced by a marker.
-fn without_userinfo(server: &str) -> Cow<'_, str> {
-    let start = server.find("://").map_or(0, |at| at + "://".len());
-    let (scheme, rest) = server.split_at_checked(start).unwrap_or(("", server));
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    match authority.rsplit_once('@') {
-        None => Cow::Borrowed(server),
-        Some((_, host)) => {
-            let path = rest.get(authority.len()..).unwrap_or_default();
-            Cow::Owned(format!("{scheme}<redacted>@{host}{path}"))
-        }
     }
 }
 
@@ -250,14 +227,9 @@ fn valid_stream_name(stream: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-/// Parse `url` as the SDK would, without resolving or connecting.
-fn parse_servers(url: &str) -> Result<Box<[ServerAddr]>, IntegrationError> {
-    let servers: Vec<ServerAddr> = url
-        .to_server_addrs()
-        .map_err(|error| invalid_config(IntegrationKind::Nats).with_source(Arc::new(error)))?
-        .collect();
-    match servers.is_empty() {
-        true => Err(invalid_setting(IntegrationKind::Nats, "url")),
-        false => Ok(servers.into_boxed_slice()),
-    }
+/// Parse `url` as the one server address the SDK reads it as, without
+/// resolving or connecting. The SDK's parse error is the refusal's source.
+fn parse_server(url: &str) -> Result<ServerAddr, IntegrationError> {
+    url.parse()
+        .map_err(|error| invalid_config(IntegrationKind::Nats).with_source(Arc::new(error)))
 }

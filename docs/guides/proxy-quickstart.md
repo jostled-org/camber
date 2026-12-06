@@ -2,7 +2,7 @@
 
 Config-driven reverse proxy for homelab and internal deployments. Auto-TLS, health checks, host-based routing. No Rust knowledge required.
 
-> **Status:** The proxy is functional for homelab use but is not yet a production edge replacement. Missing features include access logging, rate limiting at the proxy layer, and upstream connection pooling.
+> **Status:** The proxy is functional for homelab use but is not yet a production edge replacement. Missing features include access logging and rate limiting at the proxy layer. Upstream connections are pooled: each site's proxy keeps idle backend connections open for reuse.
 
 This guide is the operator workflow. For field-by-field lookup, use:
 
@@ -126,7 +126,7 @@ Each site needs at least one of:
 - `proxy`
 - `root`
 
-`camber serve` checks the whole file before it starts. A misspelled field, a duplicate `host`, a `proxy` URL with credentials or a query, a `health_check` without `proxy`, or a `root` that does not exist stops it with a diagnostic. Nothing is bound, probed, or loaded first.
+`camber serve` checks the file before it starts. A misspelled field, a duplicate `host`, a `proxy` URL with credentials or a query, a `health_check` without `proxy`, or a `root` that does not exist stops it with a diagnostic. Nothing is bound, probed, or loaded first. The check does not cover the `listen` value, the manual TLS files, or an over-ceiling `connection_limit`. Those fail later, at start; see [Validation before startup](../reference/cli.md#validation-before-startup).
 
 Use the reference docs for the complete field list and validation rules:
 
@@ -146,7 +146,7 @@ host = "app.example.com"
 proxy = "http://localhost:3000"
 ```
 
-Omit the field for unbounded behavior (the default). `connection_limit = 0` is invalid and fails at startup with `RuntimeError::InvalidArgument`. So is a limit larger than the admission semaphore can hold; that failure names the ceiling. Use a finite limit at or under it, or omit the field entirely.
+Omit the field for unbounded behavior (the default). `0` does not mean unbounded: the file check refuses `connection_limit = 0` with `connection_limit must be at least 1`, before anything starts. A limit larger than the admission semaphore can hold passes that check. The runtime then refuses it at start with an `invalid argument:` diagnostic that names the ceiling. Use a finite limit at or under it, or omit the field entirely.
 
 ## Proxy + Static File Overlay
 
@@ -237,16 +237,29 @@ For the `[tls]` fields and their validation rules, see [Config Reference](../ref
 
 ## Systemd Deployment
 
-Install the binary and config:
+`deploy/camber.service` runs `camber serve /etc/camber/config.toml`. It sets no `User=`, so `camber` runs as root inside a sandbox. `ProtectSystem=strict` makes every path read-only except `ReadWritePaths=/var/lib/camber`. `ProtectHome=true` hides `/root` and `/home`. `StateDirectory=camber` makes systemd create `/var/lib/camber` before it builds the sandbox.
 
-```sh
-sudo cp target/release/camber /usr/local/bin/
-sudo mkdir -p /etc/camber
-sudo cp config.toml /etc/camber/config.toml
-sudo cp deploy/camber.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now camber
-```
+Prepare the config, then install it with the unit:
+
+1. Under automatic TLS, set `cache_dir` under `/var/lib/camber`. The default certificate cache, `$HOME/.config/camber/certs`, is not writable under this unit.
+
+   ```toml
+   [tls]
+   auto = true
+   email = "admin@example.com"
+   cache_dir = "/var/lib/camber/certs"
+   ```
+
+2. Install the binary, the config, and the unit:
+
+   ```sh
+   sudo cp target/release/camber /usr/local/bin/
+   sudo mkdir -p /etc/camber
+   sudo cp config.toml /etc/camber/config.toml
+   sudo cp deploy/camber.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now camber
+   ```
 
 Check status:
 
@@ -254,3 +267,5 @@ Check status:
 sudo systemctl status camber
 sudo journalctl -u camber -f
 ```
+
+After the bind, the journal shows `listening on <address>`, with the address the listener bound.

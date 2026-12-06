@@ -2,7 +2,9 @@
 //!
 //! After a configurable number of consecutive health check failures, the
 //! circuit opens and skips probing the inner resource. After a cooldown
-//! period the circuit enters half-open, allowing one probe. A successful
+//! period the circuit enters half-open, allowing one probe. Only the caller
+//! that moves the circuit to half-open probes the inner resource; every other
+//! caller gets the open-circuit refusal until that probe ends. A successful
 //! probe closes the circuit; a failure re-opens it.
 //!
 //! ```rust,no_run
@@ -59,7 +61,9 @@ impl<R> std::fmt::Debug for CircuitBreaker<R> {
 /// A circuit breaker wrapping a [`Resource`].
 ///
 /// Delegates `name()` and `shutdown()` directly. Intercepts `health_check()`
-/// to implement closed -> open -> half-open state transitions.
+/// to implement closed -> open -> half-open state transitions. While open or
+/// half-open, `health_check()` refuses without calling the inner resource,
+/// except for the single caller that wins the move to half-open and probes.
 pub struct CircuitBreaker<R> {
     inner: R,
     state: AtomicU8,
@@ -134,10 +138,15 @@ impl<R: Resource> CircuitBreaker<R> {
 
         match cas_won {
             true => self.health_check_half_open(),
-            false => Err(RuntimeError::Http(
-                format!("circuit breaker open for resource: {}", self.inner.name()).into(),
-            )),
+            false => self.refuse_open(),
         }
+    }
+
+    /// Refuse a check without calling the inner resource.
+    fn refuse_open(&self) -> Result<(), RuntimeError> {
+        Err(RuntimeError::Http(
+            format!("circuit breaker open for resource: {}", self.inner.name()).into(),
+        ))
     }
 
     fn health_check_half_open(&self) -> Result<(), RuntimeError> {
@@ -171,7 +180,8 @@ impl<R: Resource> Resource for CircuitBreaker<R> {
     fn health_check(&self) -> Result<(), RuntimeError> {
         match self.state.load(Ordering::Acquire) {
             OPEN => self.health_check_open(),
-            HALF_OPEN => self.health_check_half_open(),
+            // The probe belongs to the caller that won OPEN -> HALF_OPEN.
+            HALF_OPEN => self.refuse_open(),
             _ => self.health_check_closed(),
         }
     }

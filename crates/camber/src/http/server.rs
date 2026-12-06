@@ -19,9 +19,11 @@ use std::task::{Context, Poll};
 /// [`cancel`](Self::cancel) requests forced cancellation. Both commit their
 /// control fact before they return, so the outcome is fixed by the call rather
 /// than chosen later by whichever future the executor polls first. `Drop`
-/// commits the same forced cancellation before releasing control, so discarding
-/// an unfinished owner forces shutdown while the independently running
-/// supervisor continues to join its work.
+/// commits the same forced phase before releasing control, so discarding an
+/// unfinished owner forces shutdown while the independently running supervisor
+/// continues to join its work. `Drop` records an owner that went away, not a
+/// caller that asked, so unlike `cancel` it keeps the aggregate's remaining
+/// time.
 ///
 /// Awaiting this handle is equivalent to [`join`](Self::join) and returns one
 /// flat `Result<(), RuntimeError>`. A successful join proves that every owned
@@ -100,10 +102,21 @@ impl IntoFuture for ServerHandle {
 ///
 /// `ServerHandleFuture` has the same flat `Result<(), RuntimeError>` output
 /// whether produced by [`ServerHandle::join`],
-/// [`ServerHandle::shutdown_and_join`], or `ServerHandle::into_future`. Polling
-/// a ready result disarms Drop before returning it; dropping a pending future
-/// commits forced cancellation and leaves the supervisor running to own and
-/// join its tasks.
+/// [`ServerHandle::shutdown_and_join`], `ServerHandle::into_future`, or a
+/// `serve_async*` call. Polling a ready result disarms Drop before returning
+/// it.
+///
+/// A future from a [`ServerHandle`] holds the server's stop authority.
+/// Dropping it while it is pending commits the forced phase as an owner that
+/// went away, and leaves the supervisor running to own and join its tasks.
+/// Unlike [`cancel`](Self::cancel), that drop keeps the aggregate's remaining
+/// time.
+///
+/// A future from a `serve_async*` call holds no stop authority, and its
+/// [`shutdown`](Self::shutdown) and [`cancel`](Self::cancel) do nothing. The
+/// server runs inside this future rather than in a task of its own, so
+/// dropping the future drops the server. Each owned connection task is
+/// aborted. No forced phase is committed, and nothing is joined.
 ///
 /// Successful join proves completion of each owned accepted transport,
 /// connection permit, and registered WebSocket bridge. It does not prove
@@ -242,6 +255,15 @@ impl ServerRoutes {
         }
     }
 
+    /// Refuse a host router with a host no request can select, or one added
+    /// more than once.
+    fn refuse_unservable_hosts(&self) -> Result<(), RuntimeError> {
+        match self {
+            Self::Single(_) => Ok(()),
+            Self::Host(host_router) => host_router.refuse_unservable_hosts(),
+        }
+    }
+
     fn claims_static_path(&self, path: &str) -> bool {
         match self {
             Self::Single(router) => router.claims_static_path(path),
@@ -339,6 +361,10 @@ pub fn server(router: Router) -> ServerBuilder {
 }
 
 /// Start building an owned server that dispatches by Host header.
+///
+/// A host that `host_router` added more than once, or that no request can
+/// select (not a valid authority, or with a port), is refused by the terminal
+/// `serve*` call with `RuntimeError::InvalidArgument` naming the host.
 #[must_use]
 pub fn server_hosts(host_router: super::host_router::HostRouter) -> ServerBuilder {
     ServerBuilder::new(ServerRoutes::Host(Box::new(host_router)))
@@ -404,8 +430,15 @@ impl ServerBuilder {
     /// this establishes one rather than refusing, so runtime startup and
     /// teardown failures from `RuntimeBuilder::run` propagate here too — that is
     /// the difference between this terminal and
-    /// [`serve_listener`](Self::serve_listener).
+    /// [`serve_listener`](Self::serve_listener). Returns
+    /// `RuntimeError::InvalidArgument` for a [`HostRouter`](super::HostRouter)
+    /// host that [`HostRouter::add`](super::HostRouter::add) refuses, before a
+    /// runtime is minted or `addr` is bound.
     pub fn serve(self, addr: &str) -> Result<(), RuntimeError> {
+        // Checked before a runtime is minted or `addr` is bound, so a
+        // registration error never holds the address. `freeze` checks again
+        // for the terminals whose caller bound the listener.
+        self.routes.refuse_unservable_hosts()?;
         match runtime::has_runtime() {
             true => self.bind_and_serve(addr),
             // The minted runtime carries this builder's own policy, so its
@@ -441,7 +474,9 @@ impl ServerBuilder {
     /// `RuntimeError::Http` when the caller is already inside a current-thread
     /// runtime, which has no worker core to hand off for the blocking wait, and
     /// `RuntimeError::InvalidArgument` when [`tls`](Self::tls) named a
-    /// certificate for a Unix listener. Listener and connection failures
+    /// certificate for a Unix listener or for a
+    /// [`HostRouter`](super::HostRouter) host that
+    /// [`HostRouter::add`](super::HostRouter::add) refuses. Listener and connection failures
     /// propagate as `RuntimeError::Io`, including a failure to remove the Unix
     /// socket path this listener owns.
     pub fn serve_listener(self, listener: net::Listener) -> Result<(), RuntimeError> {
@@ -471,7 +506,9 @@ impl ServerBuilder {
     /// # Errors
     ///
     /// Returns `RuntimeError::NoRuntime` when no Tokio executor is established
-    /// to spawn connection work on.
+    /// to spawn connection work on, and `RuntimeError::InvalidArgument` for a
+    /// [`HostRouter`](super::HostRouter) host that
+    /// [`HostRouter::add`](super::HostRouter::add) refuses.
     pub fn serve_async(
         self,
         listener: tokio::net::TcpListener,
@@ -489,9 +526,11 @@ impl ServerBuilder {
     ///
     /// # Errors
     ///
-    /// Returns `RuntimeError::NoRuntime` when no Tokio executor is established.
-    /// The refusal is synchronous: there is no owner to hand back for a server
-    /// that was never started.
+    /// Returns `RuntimeError::NoRuntime` when no Tokio executor is established,
+    /// and `RuntimeError::InvalidArgument` for a [`HostRouter`](super::HostRouter)
+    /// host that [`HostRouter::add`](super::HostRouter::add) refuses. Each refusal is
+    /// synchronous: there is no owner to hand back for a server that was never
+    /// started.
     pub fn serve_background(
         self,
         listener: tokio::net::TcpListener,
@@ -517,13 +556,15 @@ impl ServerBuilder {
     ///
     /// # Errors
     ///
-    /// Returns `RuntimeError::InvalidArgument` for a certificate this builder
-    /// named on a listener that cannot wrap one, or for a router route at the
-    /// exact path of an internal route this server answers.
+    /// Returns `RuntimeError::InvalidArgument` for a host router host that
+    /// [`HostRouter::add`](super::HostRouter::add) refuses, for a certificate this builder named on a listener
+    /// that cannot wrap one, or for a router route at the exact path of an
+    /// internal route this server answers.
     fn freeze(
         self,
         listener: net::Listener,
     ) -> Result<(ServerSupervisor, StopAuthority, EffectivePolicies), RuntimeError> {
+        self.routes.refuse_unservable_hosts()?;
         let buffers = self.routes.buffer_config();
         let snapshot = ServerContextSnapshot::capture(buffers, self.policy, self.runtime_origin);
         self.routes.refuse_shadowed(&snapshot)?;
@@ -618,7 +659,9 @@ pub fn serve_async_tls(
 ///
 /// # Errors
 ///
-/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established.
+/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established,
+/// and `RuntimeError::InvalidArgument` for a host that
+/// [`HostRouter::add`](super::HostRouter::add) refuses.
 pub fn serve_async_hosts(
     listener: tokio::net::TcpListener,
     host_router: super::host_router::HostRouter,
@@ -630,7 +673,9 @@ pub fn serve_async_hosts(
 ///
 /// # Errors
 ///
-/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established.
+/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established,
+/// and `RuntimeError::InvalidArgument` for a host that
+/// [`HostRouter::add`](super::HostRouter::add) refuses.
 pub fn serve_async_hosts_tls(
     listener: tokio::net::TcpListener,
     host_router: super::host_router::HostRouter,
@@ -674,7 +719,9 @@ pub fn serve_background_tls(
 ///
 /// # Errors
 ///
-/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established.
+/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established,
+/// and `RuntimeError::InvalidArgument` for a host that
+/// [`HostRouter::add`](super::HostRouter::add) refuses.
 pub fn serve_background_hosts(
     listener: tokio::net::TcpListener,
     host_router: super::host_router::HostRouter,
@@ -686,7 +733,9 @@ pub fn serve_background_hosts(
 ///
 /// # Errors
 ///
-/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established.
+/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established,
+/// and `RuntimeError::InvalidArgument` for a host that
+/// [`HostRouter::add`](super::HostRouter::add) refuses.
 pub fn serve_background_hosts_tls(
     listener: tokio::net::TcpListener,
     host_router: super::host_router::HostRouter,
@@ -729,7 +778,9 @@ pub fn serve_listener(listener: net::Listener, router: Router) -> Result<(), Run
 ///
 /// Returns `RuntimeError::NoRuntime` if no runtime context is established, and
 /// `RuntimeError::Http` when the caller is already inside a current-thread
-/// runtime. Listener and connection failures propagate as `RuntimeError::Io`.
+/// runtime, and `RuntimeError::InvalidArgument` for a host that
+/// [`HostRouter::add`](super::HostRouter::add) refuses. Listener and connection failures propagate as
+/// `RuntimeError::Io`.
 pub fn serve_hosts(
     listener: net::Listener,
     host_router: super::host_router::HostRouter,

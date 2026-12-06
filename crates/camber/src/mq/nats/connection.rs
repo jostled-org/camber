@@ -105,9 +105,8 @@ async fn handshake(
             let events = Arc::clone(&events);
             async move { events.consume(event) }
         });
-    // The SDK copies a borrowed list once into its own server pool.
     let client = options
-        .connect(&*settings.servers)
+        .connect(&settings.server)
         .await
         .map_err(connect_failed)?;
     let replies = match &settings.acknowledged_stream {

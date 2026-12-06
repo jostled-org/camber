@@ -1,6 +1,6 @@
 use crate::common;
 
-use camber::circuit_breaker;
+use camber::circuit_breaker::{self, CircuitBreaker};
 use camber::http::ClientResponse;
 use camber::http::{self, Router};
 use camber::{Resource, RuntimeError, runtime};
@@ -72,12 +72,29 @@ impl Resource for MockResource {
     }
 }
 
-/// Holds the successful probe at the half-open boundary so the state is
-/// observable through the circuit breaker's public `Debug` implementation.
+/// Inner call that the breaker makes as its half-open probe after
+/// `PROBE_THRESHOLD` failures open the circuit.
+const PROBE_CALL: u32 = PROBE_THRESHOLD + 1;
+const PROBE_THRESHOLD: u32 = 3;
+
+/// Holds the half-open probe so the state is observable through the circuit
+/// breaker's public `Debug` implementation. The probe reads its outcome from
+/// `MockState::healthy` after the release.
 struct ControlledProbeResource {
     state: Arc<MockState>,
     entered: SyncSender<()>,
     release: Mutex<Receiver<()>>,
+}
+
+impl ControlledProbeResource {
+    fn hold_probe(&self) {
+        self.entered.send(()).unwrap();
+        self.release
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .recv_timeout(TRANSITION_TIMEOUT)
+            .unwrap();
+    }
 }
 
 impl Resource for ControlledProbeResource {
@@ -87,18 +104,12 @@ impl Resource for ControlledProbeResource {
 
     fn health_check(&self) -> Result<(), RuntimeError> {
         let call = self.state.check_count.fetch_add(1, Ordering::AcqRel) + 1;
+        if call == PROBE_CALL {
+            self.hold_probe();
+        }
         match self.state.healthy.load(Ordering::Acquire) {
-            false => Err(RuntimeError::InvalidArgument("unhealthy".into())),
-            true if call == 4 => {
-                self.entered.send(()).unwrap();
-                self.release
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .recv_timeout(TRANSITION_TIMEOUT)
-                    .unwrap();
-                Ok(())
-            }
             true => Ok(()),
+            false => Err(RuntimeError::InvalidArgument("unhealthy".into())),
         }
     }
 
@@ -141,8 +152,18 @@ fn circuit_breaker_opens_after_threshold_failures() {
     assert_eq!(state.calls(), 3, "open circuit should not call inner");
 }
 
-#[test]
-fn circuit_breaker_half_opens_after_cooldown() {
+/// A breaker over a `ControlledProbeResource`, with the channels that observe
+/// and release its held probe.
+struct ControlledBreaker {
+    cb: CircuitBreaker<ControlledProbeResource>,
+    state: Arc<MockState>,
+    entered: Receiver<()>,
+    release: SyncSender<()>,
+}
+
+/// Builds a breaker over an unhealthy resource and opens it with
+/// `PROBE_THRESHOLD` failed checks.
+fn opened_controlled_breaker() -> ControlledBreaker {
     let state = MockState::new(false);
     let (entered_tx, entered_rx) = sync_channel(1);
     let (release_tx, release_rx) = sync_channel(1);
@@ -151,20 +172,117 @@ fn circuit_breaker_half_opens_after_cooldown() {
         entered: entered_tx,
         release: Mutex::new(release_rx),
     })
-    .failure_threshold(3)
+    .failure_threshold(PROBE_THRESHOLD)
     // Zero exercises the public lower-bound normalization to one second.
     .cooldown(Duration::ZERO)
     .build();
 
-    for _ in 0..3 {
+    for _ in 0..PROBE_THRESHOLD {
         let _ = cb.health_check();
     }
-    assert_eq!(state.calls(), 3);
+    assert_eq!(state.calls(), PROBE_THRESHOLD);
+    ControlledBreaker {
+        cb,
+        state,
+        entered: entered_rx,
+        release: release_tx,
+    }
+}
+
+/// Polls `health_check` until the call that made the half-open probe returns,
+/// and gives that call's result.
+fn probe_after_cooldown(
+    cb: &CircuitBreaker<ControlledProbeResource>,
+    state: &MockState,
+) -> Result<(), RuntimeError> {
+    loop {
+        let result = cb.health_check();
+        match state.calls() >= PROBE_CALL {
+            true => return result,
+            false => std::thread::sleep(POLL_INTERVAL),
+        }
+    }
+}
+
+/// Holds the probe that wins the move to half-open and checks the breaker from
+/// a second caller meanwhile. Returns the held probe's result after release.
+fn probe_with_concurrent_caller(breaker: &ControlledBreaker) -> Result<(), RuntimeError> {
+    let ControlledBreaker {
+        cb,
+        state,
+        entered,
+        release,
+    } = breaker;
+    let cooldown_refusal = cb.health_check();
+    assert!(matches!(cooldown_refusal, Err(RuntimeError::Http(_))));
+
+    std::thread::scope(|scope| {
+        let probe = scope.spawn(|| probe_after_cooldown(cb, state));
+
+        entered.recv_timeout(TRANSITION_TIMEOUT).unwrap();
+        assert!(format!("{cb:?}").contains("HalfOpen"));
+
+        let concurrent = cb.health_check();
+        assert_eq!(
+            format!("{concurrent:?}"),
+            format!("{cooldown_refusal:?}"),
+            "a caller during the half-open probe gets the open-circuit refusal"
+        );
+        assert_eq!(
+            state.calls(),
+            PROBE_CALL,
+            "only the half-open winner calls the inner resource"
+        );
+
+        release.send(()).unwrap();
+        probe.join().unwrap()
+    })
+}
+
+#[test]
+fn half_open_probe_success_refuses_concurrent_caller_then_closes() {
+    let breaker = opened_controlled_breaker();
+    breaker.state.set_healthy(true);
+
+    assert!(probe_with_concurrent_caller(&breaker).is_ok());
+    assert_eq!(breaker.state.calls(), PROBE_CALL);
+    assert!(format!("{:?}", breaker.cb).contains("Closed"));
+
+    assert!(breaker.cb.health_check().is_ok());
+    assert_eq!(breaker.state.calls(), PROBE_CALL + 1);
+}
+
+#[test]
+fn half_open_probe_failure_refuses_concurrent_caller_then_reopens() {
+    let breaker = opened_controlled_breaker();
+
+    let probe = probe_with_concurrent_caller(&breaker);
+    assert!(matches!(probe, Err(RuntimeError::InvalidArgument(_))));
+    assert_eq!(breaker.state.calls(), PROBE_CALL);
+    assert!(format!("{:?}", breaker.cb).contains("Open"));
+    assert!(!format!("{:?}", breaker.cb).contains("HalfOpen"));
+
+    // The failed probe restarts the cooldown, so the next check is refused.
+    assert!(matches!(
+        breaker.cb.health_check(),
+        Err(RuntimeError::Http(_))
+    ));
+    assert_eq!(breaker.state.calls(), PROBE_CALL);
+}
+
+#[test]
+fn circuit_breaker_half_opens_after_cooldown() {
+    let ControlledBreaker {
+        cb,
+        state,
+        entered: entered_rx,
+        release: release_tx,
+    } = opened_controlled_breaker();
     assert!(format!("{cb:?}").contains("Open"));
 
     // The normalized cooldown still prevents an immediate probe.
     assert!(cb.health_check().is_err());
-    assert_eq!(state.calls(), 3);
+    assert_eq!(state.calls(), PROBE_THRESHOLD);
     state.set_healthy(true);
 
     std::thread::scope(|scope| {
@@ -183,11 +301,11 @@ fn circuit_breaker_half_opens_after_cooldown() {
         transition.join().unwrap();
     });
 
-    assert_eq!(state.calls(), 4, "half-open should probe inner");
+    assert_eq!(state.calls(), PROBE_CALL, "half-open should probe inner");
     assert!(format!("{cb:?}").contains("Closed"));
 
     assert!(cb.health_check().is_ok());
-    assert_eq!(state.calls(), 5);
+    assert_eq!(state.calls(), PROBE_CALL + 1);
 }
 
 #[test]

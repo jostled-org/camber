@@ -8,6 +8,7 @@ mod causes;
 pub(crate) mod fixture;
 #[cfg(feature = "grpc")]
 mod grpc_completion;
+mod handler_panic;
 mod http1_before_headers;
 mod http2_stream_reset;
 pub(crate) mod peer;
@@ -23,5 +24,7 @@ mod streaming_idle;
 mod streaming_race;
 mod streaming_spawned;
 mod sync_path;
+#[cfg(feature = "ws")]
+mod transport_end_order;
 #[cfg(feature = "ws")]
 mod websocket_handoff;

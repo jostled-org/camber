@@ -40,8 +40,10 @@ A managed integration captures its Camber runtime once, when it connects.
 - Dropping the last handle requests close. The runtime owns the close until it
   settles.
 - A failure no caller read, a cleanup failure, and a failed or incomplete
-  close stay in the runtime's report accounts. The runtime returns them in its
-  lifecycle aggregate. See [Runtime](runtime.md#managed-integrations) and
+  close of a NATS connection, an SQS client, or a DNS-01 owner stay in the
+  runtime's report accounts. The runtime returns them in its lifecycle
+  aggregate. A NATS subscription is not one of these: a subscription close that
+  times out returns `Timeout` to its caller and is not kept. See [Runtime](runtime.md#managed-integrations) and
   [Errors](error.md).
 - Retained failures are never evicted. When they fill all 256 accounts, every
   new connect, operation, and DNS-01 order returns `Busy` until the runtime

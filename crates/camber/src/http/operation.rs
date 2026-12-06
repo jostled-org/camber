@@ -11,7 +11,7 @@
 //! nothing: there is no policy to run them under, so there is no operation to
 //! name.
 
-use super::disconnect::{ConnectionLiveness, DisconnectSignal};
+use super::disconnect::{ConnectionLiveness, DisconnectSignal, TransportEnd};
 use super::mock::LifecycleScript;
 use super::rejection::Rejected;
 use super::request_budget::RequestBudget;
@@ -96,6 +96,12 @@ pub enum InboundTerminal {
 /// with one causal edge inside it; [`InboundReady::CARRIED`] is a set with none.
 /// Two carried sources that first became observable in the same turn may commit
 /// in either order, and both results are correct.
+///
+/// One edge crosses from the carried set into the own read: a transport that
+/// ended after the server published `Abort` ended because of it. Such an end is
+/// not the peer's disconnect, and the read it failed is not this owner's
+/// answer. Both are consequences of the forced cancellation, which is the
+/// earlier fact and is carried in the same turn.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct InboundReady {
     shutdown_deadline: bool,
@@ -109,6 +115,9 @@ pub(super) struct InboundReady {
     disconnect: bool,
     source_failure: bool,
     response_head: bool,
+    /// The transport under this owner ended after the server published
+    /// `Abort`.
+    transport_aborted: bool,
 }
 
 impl InboundReady {
@@ -116,6 +125,12 @@ impl InboundReady {
     ///
     /// Wildcard-free: a terminal a later step adds fails to compile here until
     /// it names the source it is read from.
+    ///
+    /// A source failure on a transport the server's `Abort` ended does not
+    /// hold while that forced cancellation holds. The failure is the end's
+    /// consequence and the end is the abort's, so the cancellation answers it.
+    /// The guard is what makes a turn never withhold the failure with nothing
+    /// left to answer.
     const fn holds(self, terminal: InboundTerminal) -> bool {
         match terminal {
             InboundTerminal::ShutdownDeadline => self.shutdown_deadline,
@@ -127,7 +142,9 @@ impl InboundReady {
             InboundTerminal::TransferTotal => self.transfer_total,
             InboundTerminal::RequestTotal => self.request_total,
             InboundTerminal::Disconnect => self.disconnect,
-            InboundTerminal::SourceFailure => self.source_failure,
+            InboundTerminal::SourceFailure => {
+                self.source_failure && !(self.transport_aborted && self.forced_cancellation)
+            }
             InboundTerminal::ResponseHead => self.response_head,
         }
     }
@@ -638,6 +655,10 @@ impl InboundGuard {
     /// turn from answering differently.
     pub(super) fn observed(&mut self) -> InboundReady {
         let now = Instant::now();
+        // The transport is read before the control state. An end fixed after
+        // `Abort` was published then guarantees the control read sees `Abort`,
+        // so no turn holds a stop-caused end without the stop that caused it.
+        let transport = self.connection.transport_end();
         let control = self.control_state();
         InboundReady {
             shutdown_deadline: self
@@ -652,9 +673,11 @@ impl InboundGuard {
             transfer_idle: false,
             transfer_total: false,
             request_total: self.total.is_some_and(|total| now >= total),
-            disconnect: self.connection.is_terminating() || self.disconnect.observed().is_some(),
+            disconnect: matches!(transport, Some(TransportEnd::BeforeAbort))
+                || self.disconnect.observed().is_some(),
             source_failure: false,
             response_head: false,
+            transport_aborted: matches!(transport, Some(TransportEnd::AfterAbort)),
         }
     }
 

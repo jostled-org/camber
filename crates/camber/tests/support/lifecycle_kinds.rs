@@ -132,14 +132,11 @@ pub fn integration_kind_name(kind: IntegrationKind) -> &'static str {
 /// Every closed lifecycle stage, matched without a wildcard.
 ///
 /// A resource callback names its own phase, so the stage a row reports stays
-/// distinguishable from the four aggregate stages it never runs in.
+/// distinguishable from the aggregate drain stage it never runs in.
 pub fn phase_name(phase: LifecyclePhase) -> String {
     match phase {
-        LifecyclePhase::Startup => "startup".to_owned(),
         LifecyclePhase::GracefulDrain => "graceful-drain".to_owned(),
-        LifecyclePhase::ForcedJoin => "forced-join".to_owned(),
         LifecyclePhase::Resource(resource) => format!("resource:{}", resource_phase_name(resource)),
-        LifecyclePhase::Finalize => "finalize".to_owned(),
     }
 }
 
@@ -155,12 +152,9 @@ pub fn resource_phase_name(phase: ResourcePhase) -> &'static str {
 /// Every closed lifecycle failure kind, matched without a wildcard.
 pub fn kind_name(kind: &LifecycleFailureKind) -> &'static str {
     match kind {
-        LifecycleFailureKind::DeadlineExceeded(_) => "deadline",
-        LifecycleFailureKind::Cancelled => "cancelled",
         LifecycleFailureKind::TaskPanicked(_) => "panicked",
         LifecycleFailureKind::ScopeDrainTimeout { .. } => "scope-drain",
         LifecycleFailureKind::Resource(_) => "resource",
-        LifecycleFailureKind::JoinLost(_) => "join-lost",
         LifecycleFailureKind::Operation(_) => "operation",
     }
 }

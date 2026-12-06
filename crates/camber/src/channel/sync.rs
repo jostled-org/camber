@@ -4,7 +4,9 @@ use crossbeam_channel as cb;
 
 const DEFAULT_CAPACITY: usize = 128;
 
-/// Create an unbounded-style channel with default capacity (128).
+/// Create a bounded channel with the default capacity of 128.
+///
+/// When the channel holds 128 values, `send` blocks until a receiver takes one.
 pub fn new<T>() -> (Sender<T>, Receiver<T>) {
     bounded(DEFAULT_CAPACITY)
 }

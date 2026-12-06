@@ -36,7 +36,10 @@ impl fmt::Display for PolicyValue {
 /// An explicit setting that a containing bound narrowed.
 ///
 /// The containing bound is an explicit outer setting, or a bound that always
-/// applies: the request-body hard cap, or the runtime shutdown deadline.
+/// applies: the request-body hard cap, or the runtime shutdown deadline. A
+/// proxy route's upload maximum is also narrowed by its router's resolved
+/// request-body ceiling, so the router's default ceiling of eight MiB produces
+/// a diagnostic too when no layer sets `max_request_body`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PolicyDiagnostic {
     layer: PolicyLayer,

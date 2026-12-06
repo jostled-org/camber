@@ -123,6 +123,24 @@ pub fn expect_eq<T: PartialEq + std::fmt::Debug>(what: &str, actual: T, expected
     }
 }
 
+/// Fail the row if `rendered` repeats any of `markers`.
+///
+/// # Errors
+///
+/// Each marker `rendered` repeats, with the rendering, named by `what`.
+pub fn expect_unrendered(what: &str, rendered: &str, markers: &[&str]) -> Row {
+    let leaked: Vec<&str> = markers
+        .iter()
+        .copied()
+        .filter(|marker| rendered.contains(marker))
+        .collect();
+    expect_eq(
+        &format!("markers {what} rendered: {rendered}"),
+        leaked,
+        Vec::<&str>::new(),
+    )
+}
+
 /// Drive `future` on the calling thread's runtime under the hang guard
 /// `bound`; never a timing assertion.
 ///

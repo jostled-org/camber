@@ -606,8 +606,9 @@ where
 /// Proving the cooperative `ScopeClosing` exit means returning from the closure
 /// WITHOUT requesting shutdown, so this is what a child that never observes
 /// closing runs into: the runtime force-aborts the retained handles and returns
-/// `ScopeDrainTimeout`. Short enough that the escalation lands well inside the
-/// observer's own bound, and the failure it produces is what
+/// a `Lifecycle` aggregate holding `ScopeDrainTimeout`. Short enough that the
+/// escalation lands well inside the observer's own bound, and the failure it
+/// produces is what
 /// [`ScopeOwnedProof::assert_owned`] reports under the subsystem's name.
 const DRAIN_ESCALATION: Duration = Duration::from_secs(1);
 

@@ -167,7 +167,12 @@ pub(crate) fn server_config(
     Ok(Arc::new(config))
 }
 
-/// Connect to a remote address over TLS using the system CA roots.
+/// Connect to a remote address over TLS, trusting the public WebPKI roots.
+///
+/// The roots are Mozilla's bundle from the `webpki-roots` crate, compiled into
+/// the binary. The operating system's trust store is not read, so a private CA
+/// installed there is not trusted. To trust one, use [`connect_with`] with a
+/// `ClientConfig` that holds it.
 ///
 /// `addr` is `"host:port"`. `server_name` is the hostname for SNI/cert validation.
 pub async fn connect(addr: &str, server_name: &str) -> Result<TlsStream, RuntimeError> {

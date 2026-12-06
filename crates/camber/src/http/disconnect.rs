@@ -12,12 +12,15 @@
 //! future on peer close and on `RST_STREAM`, which is what makes the drop
 //! observable before headers are written and per HTTP/2 stream.
 //!
-//! Two handoffs hand the body away instead of producing it, and they resolve
+//! A gRPC response is not an exception: tonic produces its frames, but they
+//! pass through a Camber body, and that body's guard resolves `Completed`.
+//!
+//! One handoff hands the body away instead of producing it, and it resolves
 //! `Completed` through `DisconnectSignal::complete` rather than through the
-//! guard: a gRPC response, whose body tonic owns, and a successful `101`,
-//! whose response lifetime ends when `ws_proxy` passes the upgraded transport
-//! to the WebSocket subsystem. Both still carry a guard — it resolves nothing,
-//! because the terminal cause is already set by the time it drops.
+//! guard: a successful `101`, whose response lifetime ends when `ws_proxy`
+//! passes the upgraded transport to the WebSocket subsystem. It still carries a
+//! guard. That guard resolves nothing, because the terminal cause is already
+//! set by the time it drops.
 
 use super::completion::{ConnectionEnd, OperationFinalizer};
 use super::server_lifecycle::ServerControl;
@@ -50,8 +53,10 @@ pub enum DisconnectCause {
     /// terminating, the server is not shutting down, and no completion was
     /// recorded. Any per-request future that ends without producing its
     /// response over a still-live connection resolves here, on either protocol
-    /// version. Two cases reach it beyond `RST_STREAM`. A panicking handler,
-    /// whose unwind nothing in the HTTP module catches, is one. The other is a
+    /// version. Two cases reach it beyond `RST_STREAM`. A panicking handler is
+    /// one: the connection service catches the unwind, so the guard drops on
+    /// the live connection, and Hyper then closes that HTTP/1 connection or
+    /// resets that HTTP/2 stream without an answer. The other is a
     /// connection Hyper fails for a protocol reason — a malformed HTTP/2 frame,
     /// an oversized header on a later keep-alive request — because Hyper drops
     /// the per-request futures inside its own poll and only then reports the
@@ -176,6 +181,36 @@ impl DisconnectSignal {
     }
 }
 
+/// When one connection's transport ended, against the server's forced
+/// cancellation.
+///
+/// The two are ordered because one can cause the other. The server's `Abort`
+/// sends the peer a `GOAWAY`, and the peer's close that follows is the abort's
+/// consequence, not a second cause beside it. An end observed before `Abort` was
+/// published cannot have been caused by it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TransportEnd {
+    /// The transport ended while the server had not published `Abort`, so the
+    /// end is the peer's own.
+    BeforeAbort,
+    /// The transport ended after the server published `Abort`, so the forced
+    /// cancellation is the earlier fact.
+    AfterAbort,
+}
+
+impl TransportEnd {
+    /// Order one end by the control state published when it was observed.
+    ///
+    /// `Graceful` orders nothing: a graceful stop lets every admitted request
+    /// finish, so a peer that leaves during it leaves on its own account.
+    const fn ordered_against(control: ServerControl) -> Self {
+        match control {
+            ServerControl::Abort => Self::AfterAbort,
+            ServerControl::Running | ServerControl::Graceful => Self::BeforeAbort,
+        }
+    }
+}
+
 /// Per-connection state the cause table reads: whether the transport is dying
 /// and whether the server is shutting down.
 ///
@@ -187,10 +222,16 @@ impl DisconnectSignal {
 /// constructors hand back the `Arc` rather than the bare value so that
 /// invariant is structural, and no caller has to remember to wrap.
 pub(super) struct ConnectionLiveness {
-    terminating: AtomicBool,
+    /// When this connection's transport ended, fixed by the first read or
+    /// write that ended it.
+    ///
+    /// Set once and never rewritten: a later EOF or failure on a transport
+    /// that already ended is the same end, and re-reading the control state
+    /// then would date it by a stop that came after it.
+    ended: OnceLock<TransportEnd>,
     /// Whether a concrete read or write on this transport returned an error.
     ///
-    /// Held beside `terminating` rather than folded into it, because the two
+    /// Held beside `ended` rather than folded into it, because the two
     /// answer different questions. Both mark a connection over, and only this
     /// one tells a peer that closed cleanly from a transport that broke — which
     /// is the difference between [`ConnectionEnd::PeerDisconnected`] and
@@ -198,9 +239,9 @@ pub(super) struct ConnectionLiveness {
     failed: AtomicBool,
     /// The server's control watch — row 3 of the cause table. Read
     /// synchronously, so a shutdown request is visible to every guard that
-    /// drops after it. Every connection now has one: one supervisor owns every
-    /// accepted transport, so there is no second shutdown source to abstract
-    /// over.
+    /// drops after it, and to the read that fixes `ended`. Every connection now
+    /// has one: one supervisor owns every accepted transport, so there is no
+    /// second shutdown source to abstract over.
     shutdown: tokio::sync::watch::Receiver<ServerControl>,
 }
 
@@ -214,7 +255,7 @@ impl ConnectionLiveness {
     /// receiver once per connection instead, before it serves anything.
     pub(super) fn controlled(control: tokio::sync::watch::Receiver<ServerControl>) -> Arc<Self> {
         Arc::new(Self {
-            terminating: AtomicBool::new(false),
+            ended: OnceLock::new(),
             failed: AtomicBool::new(false),
             shutdown: control,
         })
@@ -224,7 +265,7 @@ impl ConnectionLiveness {
     /// connection terminating before Hyper observes the same condition.
     ///
     /// The wrapper holds the connection's own handle, the same way the guards
-    /// do: liveness only exists behind an `Arc`, so reaching `terminating`
+    /// do: liveness only exists behind an `Arc`, so reaching `ended`
     /// through it costs one refcount rather than a second allocation for a
     /// field the outer handle already owns.
     pub(super) fn wrap<S>(self: &Arc<Self>, stream: S) -> LivenessStream<S> {
@@ -235,12 +276,29 @@ impl ConnectionLiveness {
     }
 
     /// Whether this connection's transport has reached EOF or failed.
-    ///
-    /// The stream wrapper sets the flag before Hyper observes the same read or
-    /// write result. An admitted operation can therefore prefer peer
-    /// disconnect over the source error Hyper derives from that result.
     pub(super) fn is_terminating(&self) -> bool {
-        self.terminating.load(Ordering::Acquire)
+        self.ended.get().is_some()
+    }
+
+    /// When this connection's transport ended, or `None` while it is live.
+    ///
+    /// The stream wrapper fixes the end before Hyper observes the same read or
+    /// write result. An admitted operation can therefore answer with the fact
+    /// that caused the end rather than the source error Hyper derives from it.
+    pub(super) fn transport_end(&self) -> Option<TransportEnd> {
+        self.ended.get().copied()
+    }
+
+    /// Fix this transport's end, ordered against the server's forced
+    /// cancellation.
+    ///
+    /// The control state is read when the end is observed, and that read is
+    /// the order: the watch publishes `Abort` once and never takes it back, so
+    /// an end that reads `Running` or `Graceful` happened before any `Abort`,
+    /// and an end that reads `Abort` happened after it.
+    fn end(&self) {
+        self.ended
+            .get_or_init(|| TransportEnd::ordered_against(*self.shutdown.borrow()));
     }
 
     /// Whether this connection's transport reported a concrete failure.
@@ -392,29 +450,25 @@ impl Drop for ResponseGuard {
 /// Raw-stream wrapper that records transport death before returning it upward.
 ///
 /// It sits inside the Hyper IO adapter, at the slot the owned path already
-/// uses to interpose its own transport, so the connection-terminating flag is
-/// set before Hyper reacts and drops the per-request futures.
+/// uses to interpose its own transport, so the connection's end is fixed
+/// before Hyper reacts and drops the per-request futures.
 pub(super) struct LivenessStream<S> {
     inner: S,
     connection: Arc<ConnectionLiveness>,
 }
 
 impl<S> LivenessStream<S> {
-    fn mark_terminating(&self) {
-        self.connection.terminating.store(true, Ordering::Release);
-    }
-
     /// Record a concrete transport failure, which is also a connection ending.
     fn mark_failed(&self) {
         self.connection.failed.store(true, Ordering::Release);
-        self.mark_terminating();
+        self.connection.end();
     }
 
-    /// Record the flag for any read outcome that ends this connection.
+    /// Fix the connection's end for any read outcome that ends this connection.
     ///
     /// A successful zero-length read is EOF only when the buffer had room to
     /// read into: a poll against a buffer with no capacity returns the same
-    /// shape with nothing read. The flag is one-way, so mistaking one for the
+    /// shape with nothing read. The end is set once, so mistaking one for the
     /// other would mis-resolve every later guard on the connection.
     ///
     /// The question arrives already answered, as one value. This is a generic
@@ -432,12 +486,12 @@ impl<S> LivenessStream<S> {
     fn observe_read(&self, outcome: &std::task::Poll<std::io::Result<()>>, reached_eof: bool) {
         match (outcome, reached_eof) {
             (std::task::Poll::Ready(Err(_)), _) => self.mark_failed(),
-            (std::task::Poll::Ready(Ok(())), true) => self.mark_terminating(),
+            (std::task::Poll::Ready(Ok(())), true) => self.connection.end(),
             _ => {}
         }
     }
 
-    /// Record the flag for any write outcome that ends this connection.
+    /// Fix the connection's end for any write outcome that ends this connection.
     fn observe_write<T>(&self, outcome: &std::task::Poll<std::io::Result<T>>) {
         match outcome {
             std::task::Poll::Ready(Err(_)) => self.mark_failed(),

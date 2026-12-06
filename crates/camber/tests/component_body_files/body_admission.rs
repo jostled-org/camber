@@ -761,11 +761,10 @@ fn assert_admission_refusal_terminal(
 /// Drive the terminal that answers nothing: a handler that unwinds while it owns
 /// its admitted request.
 ///
-/// Its own server, on the synchronous serve path, because a handler panic ends
-/// its connection task — a fixture that asserts a clean owned-task join would be
-/// reporting that unwind rather than this row's claim. The release is read off
-/// the permit itself, which is what has to hold whether or not anything else
-/// survived.
+/// Its own server, on the synchronous serve path. The panic ends this request
+/// alone: its connection closes without an answer and the server keeps serving.
+/// The release is read off the permit itself, which is what has to hold
+/// whatever became of the connection.
 fn assert_handler_panic_releases_permit() {
     let drops = Arc::new(AtomicUsize::new(0));
     let mut router = Router::new();

@@ -82,14 +82,22 @@ macro_rules! http_methods {
 macro_rules! http_free_functions {
     () => {};
     ($name:ident => $method:ident, no_body, $summary:literal; $($rest:tt)*) => {
-        #[doc = concat!($summary, " using default 30s timeouts.")]
+        #[doc = concat!(
+            $summary,
+            " through the shared default client: every timeout is 30 seconds,",
+            " and the call never retries and never follows a redirect."
+        )]
         pub async fn $name(url: &str) -> Result<ClientResponse, RuntimeError> {
             SHARED.$name(url).await
         }
         http_free_functions! { $($rest)* }
     };
     ($name:ident => $method:ident, $ct:literal, $summary:literal; $($rest:tt)*) => {
-        #[doc = concat!($summary, " using default 30s timeouts.")]
+        #[doc = concat!(
+            $summary,
+            " through the shared default client: every timeout is 30 seconds,",
+            " and the call never retries and never follows a redirect."
+        )]
         pub async fn $name(url: &str, body: &str) -> Result<ClientResponse, RuntimeError> {
             SHARED.$name(url, body).await
         }

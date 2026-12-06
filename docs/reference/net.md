@@ -8,10 +8,13 @@ Use these when you want Camber's runtime and shutdown handling, but not the full
 
 Create a listener with `net::listen(addr)`.
 
-Supported address forms:
+The first characters of the address select its form:
 
-- `host:port` or `:port` for TCP
-- `unix:/path/to/socket` for Unix domain sockets
+- `unix:/path/to/socket` binds a Unix domain socket at that path.
+- `:port` binds TCP on every IPv4 interface, `0.0.0.0:port`. No resolver runs. `port` must be a number from 0 to 65535, and port 0 lets the OS pick one.
+- `host:port` binds TCP on each address that std's `ToSocketAddrs` resolves `host` to. It tries them in order until one binds.
+
+A malformed address, including an empty or invalid `:port` port, returns `RuntimeError::Io` of kind `InvalidInput`. A failed lookup or bind returns `RuntimeError::Io` as the OS reports it.
 
 `Listener` is the shared entrypoint for TCP and Unix socket binding. `ListenerAddr` reports which one you got back.
 
@@ -21,7 +24,7 @@ Supported address forms:
 
 Use the `serve_tcp*` entrypoints when you want Camber to accept connections and hand each connection to your async handler. Use `TcpStream::connect(...)` when you want an outbound connection.
 
-There are separate plain-TCP and TCP+TLS server entrypoints. All of them participate in Camber's normal shutdown handling. Each accept loop stops on either lifecycle signal: a shutdown request, or the root scope closing when your `run` closure returns. Backgrounding one with `camber::n(...)` therefore ends it at teardown instead of holding the drain open until `shutdown_timeout`.
+There are separate plain-TCP and TCP+TLS server entrypoints. All of them participate in Camber's normal shutdown handling. Each accept loop stops on either lifecycle signal: a shutdown request, or the root scope closing when your `run` closure returns. Backgrounding one with `camber::spawn_async(...)` therefore ends it at teardown instead of holding the drain open until `shutdown_timeout`.
 
 Outside a Camber runtime the accept loops do not fail. Both lifecycle signals resolve to inert latches that nothing can fire, so that stop condition is simply unreachable and the loop runs until you drop the future. Absence is not refused here because you own the future and can end it that way.
 

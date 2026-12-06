@@ -329,7 +329,8 @@ A server created on bare Tokio keeps reporting `NoRuntime` for those calls, even
 `serve_async*` returns an owned future, not an `async fn`: routing is frozen and
 the context captured before the future exists, so moving it to another executor
 changes neither. Dropping it aborts its retained children; polling it to a ready
-result is the completion proof.
+result is the completion proof. It holds no stop authority, so its `shutdown()`
+and `cancel()` do nothing.
 
 ### Runtime Shutdown Scope
 
@@ -367,8 +368,9 @@ Tokio shuts down.
 `shutdown_timeout` bounds the **scope drain**, not total return. Children get
 that long to exit cooperatively. At the boundary Camber aborts every remaining
 async child and joins it under one short forced-join grace, then returns
-`RuntimeError::ScopeDrainTimeout(count)` reporting how many children the
-boundary found outstanding. Aborting drops a task that is waiting at an
+`RuntimeError::Lifecycle` with a root-scope
+`LifecycleFailureKind::ScopeDrainTimeout { outstanding }` entry that reports how
+many children the boundary found outstanding. Aborting drops a task that is waiting at an
 `.await`; a task that never awaits, and any `camber::spawn` blocking closure,
 cannot be stopped — the drain reports it and proceeds instead of waiting.
 
@@ -495,7 +497,7 @@ Common variants include:
 - `InvalidArgument` — a public API was called with an invalid argument
 - `NoRuntime` — a runtime-requiring entry point was called with no runtime context
 - `ScopeClosed` — admission was attempted at or after the root scope's close transition
-- `ScopeDrainTimeout(usize)` — the bounded scope drain expired, carrying how many children the boundary found outstanding (only the async subset of that count is then aborted and joined)
+- `Lifecycle` — every direct runtime-owned failure recorded during one teardown; a bounded scope drain that expired is a root-scope `LifecycleFailureKind::ScopeDrainTimeout { outstanding }` entry (only the async subset of that count is then aborted and joined)
 - `Integration` — a managed integration operation failed; `Busy` means the runtime's report budget or an admission bound was full (see [Report Budget and `Busy`](error.md#report-budget-and-busy))
 
 Use normal Rust error propagation with `?`.

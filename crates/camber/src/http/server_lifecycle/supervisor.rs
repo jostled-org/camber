@@ -1089,10 +1089,10 @@ async fn run_owned_connection<F>(
 {
     match fault {
         Some(ServerTaskFault::PanicNextOwnedTask) => {
-            std::panic::resume_unwind(Box::new(OWNED_TASK_PANIC));
+            unwind_when_released(script.as_deref(), OWNED_TASK_PANIC).await;
         }
         Some(ServerTaskFault::PanicNextOwnedTaskOpaque) => {
-            std::panic::resume_unwind(Box::new(7usize));
+            unwind_when_released(script.as_deref(), 7usize).await;
         }
         Some(ServerTaskFault::CancelNextOwnedTask | ServerTaskFault::PanicSupervisorCore)
         | None => future.await,
@@ -1102,6 +1102,19 @@ async fn run_owned_connection<F>(
         ConnectionOwnerEdge::AfterConnectionFutureCompleted,
     )
     .await;
+}
+
+/// Unwind an owned task given a panic fault with `payload`, once its
+/// `BeforeInjectedPanic` edge lets it.
+///
+/// The hold lets a case keep a faulted task alive past another completion and
+/// choose the moment it fails.
+async fn unwind_when_released<P>(script: Option<&LifecycleScript>, payload: P)
+where
+    P: std::any::Any + Send,
+{
+    LifecycleScript::pause_at_connection(script, ConnectionOwnerEdge::BeforeInjectedPanic).await;
+    std::panic::resume_unwind(Box::new(payload));
 }
 
 /// Report a refused connection permit and close the socket it was for.

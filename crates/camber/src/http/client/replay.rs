@@ -95,10 +95,11 @@ fn is_transient_status(status: u16) -> bool {
 /// expired attempt timer can each pass. A name that does not resolve and a
 /// peer whose TLS is refused fail the same way again, and a fault in the call
 /// itself repeats the fault. A destination the egress policy refused is
-/// refused again, for every reason it gives. A quiet streamed body is read
-/// after the final head, and no failure after that head sends again. Every
-/// category that is not a pre-head transport outcome is terminal, so a new
-/// category is terminal until it is named here.
+/// refused again, for every reason it gives. An expired operation deadline
+/// leaves no time for another send. A quiet streamed body is read after the
+/// final head, and no failure after that head sends again. The match names
+/// every category and has no wildcard, so a new category does not compile
+/// until it is classified here.
 fn is_transient_failure(category: ClientError) -> bool {
     match category {
         ClientError::Connect

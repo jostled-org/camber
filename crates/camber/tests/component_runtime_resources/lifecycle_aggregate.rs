@@ -21,7 +21,6 @@ use crate::lifecycle_kinds::{
     resource_kind_name, resource_phase_name,
 };
 use camber::__private::LifecycleFailureLog;
-use camber::http::DeadlineBoundary;
 use camber::runtime_test_support::{RuntimeController, runtime_schedule};
 use camber::{
     IntegrationKind, LifecycleFailure, LifecycleFailureKind, LifecycleFailures,
@@ -120,11 +119,11 @@ fn rows_recorded_out_of_rendering_order() -> [Row; 7] {
                 kind: IntegrationKind::Sqs,
                 id: 3,
             },
-            LifecycleFailureKind::Cancelled,
+            LifecycleFailureKind::Operation(Arc::new(RuntimeError::Cancelled)),
         ),
         drain_row(
             LifecycleParticipant::BackgroundTask,
-            LifecycleFailureKind::JoinLost(Arc::from("child-late")),
+            LifecycleFailureKind::TaskPanicked(Arc::from("child-late")),
         ),
         drain_row(
             LifecycleParticipant::RootScope,
@@ -137,11 +136,11 @@ fn rows_recorded_out_of_rendering_order() -> [Row; 7] {
         ),
         drain_row(
             LifecycleParticipant::Exporter,
-            LifecycleFailureKind::JoinLost(Arc::from("exporter")),
+            LifecycleFailureKind::TaskPanicked(Arc::from("exporter")),
         ),
         drain_row(
             LifecycleParticipant::BackgroundTask,
-            LifecycleFailureKind::JoinLost(Arc::from("child-later")),
+            LifecycleFailureKind::TaskPanicked(Arc::from("child-later")),
         ),
     ]
 }
@@ -150,19 +149,16 @@ fn rows_recorded_out_of_rendering_order() -> [Row; 7] {
 /// keep the sequence teardown admitted them in, and the two resources keep the
 /// order their phase invoked them in.
 fn assert_recording_order_survives_within_one_class(failures: &LifecycleFailures) {
-    let join_lost: Vec<&str> = failures
+    let panicked: Vec<&str> = failures
         .iter()
         .filter_map(|failure| match failure.kind() {
-            LifecycleFailureKind::JoinLost(name) => Some(name.as_ref()),
-            LifecycleFailureKind::DeadlineExceeded(_)
-            | LifecycleFailureKind::Cancelled
-            | LifecycleFailureKind::TaskPanicked(_)
-            | LifecycleFailureKind::ScopeDrainTimeout { .. }
+            LifecycleFailureKind::TaskPanicked(payload) => Some(payload.as_ref()),
+            LifecycleFailureKind::ScopeDrainTimeout { .. }
             | LifecycleFailureKind::Resource(_)
             | LifecycleFailureKind::Operation(_) => None,
         })
         .collect();
-    assert_eq!(join_lost, ["child-late", "child-later", "exporter"]);
+    assert_eq!(panicked, ["child-late", "child-later", "exporter"]);
 }
 
 /// The aggregate renders entries in one stable order, whatever order teardown
@@ -179,12 +175,12 @@ fn assert_rendering_order_is_independent_of_recording_order() {
         ordered,
         [
             "root-scope|graceful-drain|scope-drain",
-            "background-task|graceful-drain|join-lost",
-            "background-task|graceful-drain|join-lost",
-            "integration:sqs:3|graceful-drain|cancelled",
+            "background-task|graceful-drain|panicked",
+            "background-task|graceful-drain|panicked",
+            "integration:sqs:3|graceful-drain|operation",
             "resource:second|resource:shutdown|resource",
             "resource:first|resource:startup-health|resource",
-            "exporter|graceful-drain|join-lost",
+            "exporter|graceful-drain|panicked",
         ]
     );
     assert_eq!(failures.len(), 7);
@@ -195,13 +191,8 @@ fn assert_rendering_order_is_independent_of_recording_order() {
 
 /// One row for every stage the closed vocabulary spells, recorded in an order
 /// no stage rank would produce.
-fn rows_covering_every_stage() -> [Row; 7] {
+fn rows_covering_every_stage() -> [Row; 4] {
     [
-        phase_row(
-            LifecycleParticipant::Exporter,
-            LifecyclePhase::Finalize,
-            LifecycleFailureKind::JoinLost(Arc::from("exporter-finalize")),
-        ),
         resource_row(
             "db",
             ResourcePhase::Shutdown,
@@ -209,20 +200,8 @@ fn rows_covering_every_stage() -> [Row; 7] {
         ),
         phase_row(
             LifecycleParticipant::RootScope,
-            LifecyclePhase::Startup,
-            LifecycleFailureKind::Operation(Arc::new(RuntimeError::Database(Box::from(
-                "startup probe refused",
-            )))),
-        ),
-        phase_row(
-            LifecycleParticipant::BackgroundTask,
-            LifecyclePhase::ForcedJoin,
-            LifecycleFailureKind::TaskPanicked(Arc::from("child unwound past the deadline")),
-        ),
-        phase_row(
-            LifecycleParticipant::RootScope,
             LifecyclePhase::GracefulDrain,
-            LifecycleFailureKind::DeadlineExceeded(DeadlineBoundary::AggregateShutdown),
+            LifecycleFailureKind::ScopeDrainTimeout { outstanding: 1 },
         ),
         resource_row(
             "cache",
@@ -247,9 +226,7 @@ fn assert_every_stage_is_named_in_rendering_order(failures: &LifecycleFailures) 
     assert_eq!(
         staged,
         [
-            ("root-scope|startup|operation", "startup"),
-            ("root-scope|graceful-drain|deadline", "graceful-drain"),
-            ("background-task|forced-join|panicked", "forced-join"),
+            ("root-scope|graceful-drain|scope-drain", "graceful-drain"),
             ("resource:db|resource:shutdown|resource", "shutdown"),
             (
                 "resource:cache|resource:periodic-health|resource",
@@ -259,7 +236,6 @@ fn assert_every_stage_is_named_in_rendering_order(failures: &LifecycleFailures) 
                 "resource:db|resource:startup-health|resource",
                 "startup-health"
             ),
-            ("exporter|finalize|join-lost", "finalize"),
         ]
         .map(|(identity, stage)| (identity.to_owned(), stage.to_owned()))
     );
@@ -278,13 +254,10 @@ fn assert_no_stage_stopped_being_carried(failures: &LifecycleFailures) {
     assert_eq!(
         stages,
         [
-            "finalize",
-            "forced-join",
             "graceful-drain",
             "resource:periodic-health",
             "resource:shutdown",
             "resource:startup-health",
-            "startup",
         ]
     );
 }
@@ -305,9 +278,8 @@ fn assert_rendered_failures_state_their_stage(failures: &LifecycleFailures) {
 /// Every stage a runtime can fail in reaches the aggregate as a recorded row,
 /// and each row states the stage under the name production renders it as.
 ///
-/// Steps 17 and 18 record startup refusals, forced joins, and finalize failures
-/// against this vocabulary and add no stage of their own, so every stage is
-/// carried and named here rather than the first time a coordinator emits one.
+/// Every stage is carried and named here rather than the first time a
+/// coordinator emits one.
 fn assert_every_phase_is_recorded_and_rendered() {
     let failures = aggregate_of(rows_covering_every_stage());
 
@@ -428,11 +400,11 @@ fn assert_recording_order_decides_ties() {
     let failures = aggregate_of([
         drain_row(
             LifecycleParticipant::BackgroundTask,
-            LifecycleFailureKind::Cancelled,
+            LifecycleFailureKind::Operation(Arc::new(RuntimeError::Cancelled)),
         ),
         drain_row(
             LifecycleParticipant::RootScope,
-            LifecycleFailureKind::Cancelled,
+            LifecycleFailureKind::Operation(Arc::new(RuntimeError::Cancelled)),
         ),
     ]);
     let ordered: Vec<String> = failures
@@ -466,7 +438,7 @@ fn assert_causes_are_typed_and_closed() {
         ),
         drain_row(
             LifecycleParticipant::BackgroundTask,
-            LifecycleFailureKind::JoinLost(Arc::from("child")),
+            LifecycleFailureKind::TaskPanicked(Arc::from("child")),
         ),
         drain_row(
             LifecycleParticipant::RootScope,
@@ -503,11 +475,8 @@ fn assert_causes_are_typed_and_closed() {
                 resource_kind_name(resource.kind()),
                 resource.cause().is_some(),
             )),
-            LifecycleFailureKind::DeadlineExceeded(_)
-            | LifecycleFailureKind::Cancelled
-            | LifecycleFailureKind::TaskPanicked(_)
+            LifecycleFailureKind::TaskPanicked(_)
             | LifecycleFailureKind::ScopeDrainTimeout { .. }
-            | LifecycleFailureKind::JoinLost(_)
             | LifecycleFailureKind::Operation(_) => None,
         })
         .collect();
@@ -535,14 +504,12 @@ fn assert_flat_variants_remain() {
         RuntimeError::Timeout,
         RuntimeError::Cancelled,
         RuntimeError::TaskPanicked(Box::from("worker")),
-        RuntimeError::ScopeDrainTimeout(3),
     ];
     for error in flat {
         let named = match error {
             RuntimeError::Timeout => "timeout",
             RuntimeError::Cancelled => "cancelled",
             RuntimeError::TaskPanicked(_) => "panicked",
-            RuntimeError::ScopeDrainTimeout(_) => "scope-drain",
             RuntimeError::Lifecycle(_) => "lifecycle",
             _ => "other",
         };
@@ -566,7 +533,7 @@ fn assert_aggregate_ownership() {
 
     let failures = aggregate_of([drain_row(
         LifecycleParticipant::RootScope,
-        LifecycleFailureKind::DeadlineExceeded(DeadlineBoundary::AggregateShutdown),
+        LifecycleFailureKind::ScopeDrainTimeout { outstanding: 1 },
     )]);
     let moved = failures.clone();
     let joined = std::thread::spawn(move || moved.iter().map(entry_identity).collect::<Vec<_>>())
@@ -582,7 +549,7 @@ fn assert_aggregate_ownership() {
     // an entry.
     let rendered = RuntimeError::Lifecycle(failures).to_string();
     assert!(
-        rendered.contains("aggregate_shutdown") && rendered.contains("[1 recorded]"),
+        rendered.contains("children outstanding: 1") && rendered.contains("[1 recorded]"),
         "aggregate display lost its entry or its count: {rendered}"
     );
 }

@@ -166,6 +166,14 @@ camber::select! {
 
 Use Tokio's own `tokio::select!` inside async code when you are waiting on futures.
 
+Inside a `spawn` task, `select!` follows the same cancellation rule as `rx.recv()`:
+
+- If the task is already cancelled when `select!` starts, the first receive arm gets `Err(Cancelled)`. No channel is read, so every queued value stays queued.
+- If the cancellation wakes the select, the first receive arm gets `Err(Cancelled)`. No channel is read.
+- If an arm receives a value, that arm gets `Ok(value)`, also when the cancellation arrived during the wait. The next receive gets `Err(Cancelled)`.
+- If an arm's channel closes while the task is cancelled, that arm gets `Err(Cancelled)`, not `Err(ChannelClosed)`.
+- The timeout arm fires only when the task was not cancelled at the start and no cancellation woke the select first.
+
 ## Watch Channel
 
 Use `channel::watch` when multiple receivers need the latest value of a shared state
