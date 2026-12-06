@@ -1,6 +1,6 @@
 use super::body_admission::{BodyBudget, BodyGrant, BodyPermit};
 use super::boundary::DeadlineBoundary;
-use super::encoding::decode_hex_pair;
+use super::encoding::percent_decode_lenient;
 use super::map_reqwest_error;
 use super::method::{Method, RequestMethod};
 use super::mock::{LifecycleScript, ResponseCommitmentEdge};
@@ -177,47 +177,20 @@ fn strip_prefix<'a>(path_and_query: &'a str, prefix: &str) -> Option<Cow<'a, str
 /// Catches raw `..`, single-encoded `%2e%2e`, mixed `%2e.`, `.%2e`,
 /// and double-encoded variants like `%252e%252e`.
 fn is_dot_dot(segment: &str) -> bool {
-    let decoded = percent_decode_segment(segment);
-    decoded == ".."
+    percent_decode_segment(segment.as_bytes()).as_ref() == b".."
 }
 
 /// Percent-decode a single path segment. Handles one level of encoding
-/// then recurses once to catch double-encoding (`%252e` -> `%2e` -> `.`).
-fn percent_decode_segment(input: &str) -> Cow<'_, str> {
-    let first_pass = percent_decode_once(input);
-    match matches!(first_pass, Cow::Borrowed(_)) {
-        true => first_pass,
-        false => Cow::Owned(percent_decode_once(first_pass.as_ref()).into_owned()),
+/// then decodes once more to catch double-encoding (`%252e` -> `%2e` -> `.`).
+///
+/// Lenient, because this only asks whether a segment means `..`: a malformed
+/// escape the upstream may still accept is kept as its literal `%` rather than
+/// refused here.
+fn percent_decode_segment(input: &[u8]) -> Cow<'_, [u8]> {
+    match percent_decode_lenient(input) {
+        Cow::Borrowed(unchanged) => Cow::Borrowed(unchanged),
+        Cow::Owned(once) => Cow::Owned(percent_decode_lenient(&once).into_owned()),
     }
-}
-
-/// Single pass of percent-decoding over a string.
-/// Returns `Cow::Borrowed` when no percent-encoding is present.
-fn percent_decode_once(input: &str) -> Cow<'_, str> {
-    match input.contains('%') {
-        true => {}
-        false => return Cow::Borrowed(input),
-    }
-    let mut result = String::with_capacity(input.len());
-    let bytes = input.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let decoded = match bytes[i] {
-            b'%' if i + 2 < bytes.len() => decode_hex_pair(bytes[i + 1], bytes[i + 2]),
-            _ => None,
-        };
-        match decoded {
-            Some(ch) => {
-                result.push(ch as char);
-                i += 3;
-            }
-            None => {
-                result.push(bytes[i] as char);
-                i += 1;
-            }
-        }
-    }
-    Cow::Owned(result)
 }
 
 /// Owned data extracted from Request for async forwarding.

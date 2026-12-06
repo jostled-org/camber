@@ -8,7 +8,7 @@ use crate::support::FixtureError;
 use crate::support::http::{
     Backend, HttpResponse, connect_unix, read_response, request_tcp, request_unix, write_request,
 };
-use crate::support::http_head::status_code;
+use crate::support::http_head::{header_value, status_code};
 use crate::support::process::{ChildGuard, ReadinessTarget, ReapProbe, camber_bin, serve_command};
 
 /// The declared Step 16 red diagnostic: an overlay fallback forwarded while
@@ -72,6 +72,33 @@ impl ServeFixture {
             .read_to_end(&mut response)?;
         status_code(&String::from_utf8(response)?)
             .ok_or_else(|| FixtureError::new(format!("HEAD {path} had no status line")))
+    }
+
+    /// Send a GET carrying one `Range` field and return its head and body.
+    /// The request closes the connection, so this reads to the server's close.
+    fn ranged_get(
+        &self,
+        host: &str,
+        path: &str,
+        range: &str,
+    ) -> Result<(String, String), FixtureError> {
+        let mut stream = self.connect()?;
+        std::io::Write::write_all(
+            &mut stream,
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: {host}\r\nRange: {range}\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )?;
+        let mut response = Vec::new();
+        stream
+            .take(HEAD_RESPONSE_LIMIT)
+            .read_to_end(&mut response)?;
+        let response = String::from_utf8(response)?;
+        let (head, body) = response
+            .split_once("\r\n\r\n")
+            .ok_or_else(|| FixtureError::new(format!("GET {path} had no complete head")))?;
+        Ok((head.to_owned(), body.to_owned()))
     }
 
     fn connect(&self) -> Result<std::os::unix::net::UnixStream, FixtureError> {
@@ -334,6 +361,38 @@ root = "{root}"
     let response = server.request("overlay.test", "/style.css")?;
     assert_eq!(response.status, 200);
     assert_eq!(&*response.body, "body{color:red}");
+    server.shutdown()?;
+    backend.stop()?;
+    Ok(())
+}
+
+#[test]
+fn cli_overlay_local_file_honors_one_range() -> Result<(), FixtureError> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("digits.txt"), "0123456789")?;
+    let backend = Backend::one("from-backend");
+    let root = dir.path().to_string_lossy();
+    let server = ServeFixture::start(&format!(
+        r#"
+[[site]]
+host = "overlay.test"
+proxy = "http://{}"
+root = "{root}"
+"#,
+        backend.addr()
+    ))?;
+
+    let (head, body) = server.ranged_get("overlay.test", "/digits.txt", "bytes=2-5")?;
+    assert_eq!(status_code(&head), Some(206), "{head}");
+    assert_eq!(header_value(&head, "content-range"), Some("bytes 2-5/10"));
+    assert_eq!(header_value(&head, "accept-ranges"), Some("bytes"));
+    assert_eq!(body, "2345");
+
+    let (head, body) = server.ranged_get("overlay.test", "/digits.txt", "bytes=10-")?;
+    assert_eq!(status_code(&head), Some(416), "{head}");
+    assert_eq!(header_value(&head, "content-range"), Some("bytes */10"));
+    assert_eq!(body, "");
+
     server.shutdown()?;
     backend.stop()?;
     Ok(())

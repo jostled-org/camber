@@ -2067,11 +2067,100 @@ memory whatever its size, so it belongs to a root the operator controls. A root
 untrusted input can write to makes the file's author the author of this
 process's memory use.
 
+### Paths
+
+The captured path is a URL path. Camber decodes it once, one `/`-separated
+segment at a time, and then confines the result to the root. `%20` names a
+space, `%C3%A9` names `é`, and `%25` names a literal `%`. `+` stays a `+`.
+
+A segment names no file, and the answer is 404, when it:
+
+- holds a malformed escape (`%zz`, `%4`, or a trailing `%`);
+- decodes to bytes that are not UTF-8;
+- decodes to `..`, or to a name that holds `/`, `\`, or NUL.
+
+### Content types
+
+Camber chooses `Content-Type` from the file extension and ignores its case.
+
+| Extensions | Content-Type |
+| --- | --- |
+| `html` | `text/html` |
+| `css` | `text/css` |
+| `js`, `mjs`, `cjs` | `text/javascript` |
+| `json`, `map` | `application/json` |
+| `txt` | `text/plain` |
+| `csv` | `text/csv` |
+| `xml` | `application/xml` |
+| `png` | `image/png` |
+| `jpg`, `jpeg` | `image/jpeg` |
+| `gif` | `image/gif` |
+| `svg` | `image/svg+xml` |
+| `ico` | `image/x-icon` |
+| `webp` | `image/webp` |
+| `avif` | `image/avif` |
+| `wasm` | `application/wasm` |
+| `woff`, `woff2`, `ttf`, `otf` | `font/woff`, `font/woff2`, `font/ttf`, `font/otf` |
+| `pbf` | `application/x-protobuf` |
+| `mp4`, `webm` | `video/mp4`, `video/webm` |
+| `mp3` | `audio/mpeg` |
+| `pdf` | `application/pdf` |
+
+Every other extension, and a file without one, is `application/octet-stream`.
+
+### Ranges
+
+A static mount answers one byte range. Each answer from a mount carries
+`Accept-Ranges: bytes`.
+
+| Request | Answer |
+| --- | --- |
+| `Range: bytes=a-b`, `bytes=a-`, or `bytes=-n` that holds at least one byte | 206 with exactly that window and `Content-Range: bytes a-b/len` |
+| a range past the end of the file | 206; the window stops at the last byte |
+| a first position at or past the end, any range of an empty file, or `bytes=-0` | 416 with `Content-Range: bytes */len` |
+| several ranges, a malformed or reversed range, or another unit | 200 with the whole file |
+| any `Range` together with `If-Range` | 200 with the whole file |
+
+The unit matches without case, and optional whitespace may surround each range.
+Camber issues no validators, so it cannot evaluate `If-Range` and always
+answers it with the whole file.
+
+The maximum still applies. A window longer than the maximum is clamped to it,
+and `Content-Range` states the clamped window. The unbounded spellings never
+clamp. A request for the whole file still gets the over-maximum refusal.
+
+Camber measures the file it opened. If the file is shorter than its measured
+length when Camber reads the window, the read fails with `RuntimeError::Io` of
+kind `UnexpectedEof`, and the peer gets a 500. Camber never sends a
+`Content-Range` that the body does not match.
+
+`compression::auto()` does not compress a response that carries
+`Content-Range`. When it compresses a whole file, it removes `Accept-Ranges`.
+
 ### Serving one file directly
 
-`http::serve_file`, `http::serve_file_with_limit`, and
-`http::serve_file_unbounded` serve one file from a handler under the same three
-choices and the same owner the routed family delegates to.
+`http::static_file(base_dir, url_path)` describes one file. Each setter
+consumes the description and returns it, and `serve()` is the async terminal.
+The routed family serves through the same owner.
+
+```rust
+let answer = camber::http::static_file(std::path::Path::new("./public"), "video.mp4")
+    .max_bytes(1024 * 1024)?
+    .ranges(req)
+    .serve()
+    .await?;
+```
+
+- `max_bytes(n)` sets the maximum. It returns `RuntimeError::InvalidArgument`
+  when `n` is zero.
+- `unbounded()` removes the maximum.
+- `ranges(&Request)` reads `Range` and `If-Range` immediately and answers them
+  as a static mount does. The description keeps no borrow of the request.
+
+Without `ranges`, the answer is always the whole file and carries no
+`Accept-Ranges`. `http::serve_file`, `http::serve_file_with_limit`, and
+`http::serve_file_unbounded` are shorthands for the description without
+ranges.
 
 ```rust
 let answer = camber::http::serve_file(std::path::Path::new("./public"), "index.html").await?;

@@ -85,7 +85,7 @@ use camber::http::compression;
 router.use_middleware(compression::auto());
 ```
 
-Gzips eligible text responses over 1 KB.
+Gzips a response when the request accepts `gzip` and the response is text (`text/*`, `application/json`, or `application/xml`), at least 1 KiB, and not already encoded. A response that carries `Content-Range` is sent as it is, because its range counts the unencoded bytes. A gzipped response loses `Content-Length` and `Accept-Ranges`, and gains `Content-Encoding: gzip` and `Vary: Accept-Encoding`.
 
 ### Rate Limiting
 

@@ -143,6 +143,7 @@ mod body;
 pub(crate) mod body_admission;
 mod boundary;
 mod buffer_config;
+mod byte_range;
 mod checked_collect;
 pub(crate) mod client;
 mod completion;
@@ -273,7 +274,9 @@ pub use server::{
 };
 pub use server_policy::ServerPolicy;
 pub use sse::{AsyncSseWriter, SseWriter};
-pub use static_files::{serve_file, serve_file_unbounded, serve_file_with_limit};
+pub use static_files::{
+    StaticFile, serve_file, serve_file_unbounded, serve_file_with_limit, static_file,
+};
 pub use stream::{IntoStreamResponse, StreamResponse, StreamSender};
 pub use transfer_budget::TransferBudget;
 #[cfg(feature = "ws")]
