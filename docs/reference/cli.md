@@ -52,6 +52,8 @@ Site fields:
 
 Each site needs at least one of `proxy` and `root`. Both together make a local-file overlay for `GET` and `HEAD`.
 
+Local files under `root` answer as a static mount does. Camber decodes the URL path once and answers one byte range with 206 or 416. See [Static Files](http.md#static-files). An overlay request that names no local file goes to the upstream. A 416 is the local file's answer and does not go to the upstream.
+
 With `health_check`, the site has one health state. Camber probes the upstream once before it binds, then every `health_interval` seconds (default 10). While the upstream is unhealthy, each request that would reach it answers 503: proxied methods and overlay `GET` or `HEAD` misses alike. Overlay local files still serve.
 
 ### Validation before startup

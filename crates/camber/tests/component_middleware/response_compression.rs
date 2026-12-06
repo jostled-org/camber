@@ -101,6 +101,69 @@ fn compression_skips_binary_responses() {
         .unwrap();
 }
 
+/// One static root holding a text file large enough to compress.
+fn compressible_static_root(body: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("large.txt"), body).unwrap();
+    dir
+}
+
+#[test]
+fn compression_skips_a_partial_static_answer() {
+    common::test_runtime()
+        .run(|| {
+            let body = large_text_body();
+            let dir = compressible_static_root(&body);
+
+            let mut router = Router::new();
+            router.use_middleware(compression::auto());
+            router.static_files("/assets", dir.path().to_str().unwrap());
+
+            let addr = common::spawn_server(router);
+            let response = request(
+                addr,
+                "/assets/large.txt",
+                &[("Accept-Encoding", "gzip"), ("Range", "bytes=0-1499")],
+            );
+
+            assert_eq!(response.status, 206);
+            assert_eq!(response.header("content-encoding"), None);
+            assert_eq!(response.header("content-range"), Some("bytes 0-1499/3250"));
+            assert_eq!(response.header("accept-ranges"), Some("bytes"));
+            assert_eq!(response.body.as_ref(), &body.as_bytes()[..1500]);
+
+            runtime::request_shutdown();
+        })
+        .unwrap();
+}
+
+#[test]
+fn compression_drops_accept_ranges_from_a_gzipped_whole_answer() {
+    common::test_runtime()
+        .run(|| {
+            let body = large_text_body();
+            let dir = compressible_static_root(&body);
+
+            let mut router = Router::new();
+            router.use_middleware(compression::auto());
+            router.static_files("/assets", dir.path().to_str().unwrap());
+
+            let addr = common::spawn_server(router);
+            let gzipped = request(addr, "/assets/large.txt", &[("Accept-Encoding", "gzip")]);
+            assert_eq!(gzipped.status, 200);
+            assert_eq!(gzipped.header("content-encoding"), Some("gzip"));
+            assert_eq!(gzipped.header("accept-ranges"), None);
+
+            let identity = request(addr, "/assets/large.txt", &[]);
+            assert_eq!(identity.status, 200);
+            assert_eq!(identity.header("content-encoding"), None);
+            assert_eq!(identity.header("accept-ranges"), Some("bytes"));
+
+            runtime::request_shutdown();
+        })
+        .unwrap();
+}
+
 #[test]
 fn compression_respects_missing_accept_encoding() {
     common::test_runtime()

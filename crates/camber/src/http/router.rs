@@ -23,7 +23,6 @@ use super::trie::{
 use super::websocket::WsConn;
 use super::{Request, Response};
 use crate::RuntimeError;
-use std::borrow::Cow;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -924,10 +923,8 @@ impl Router {
         self.mount_prefix(
             &patterns,
             Method::Get,
-            static_route_handler(Arc::clone(&base_dir), limit, |req| {
-                Cow::from(req.param("filepath").unwrap_or("").to_owned())
-            }),
-            static_route_handler(base_dir, limit, |_| Cow::Borrowed("index.html")),
+            static_route_handler(Arc::clone(&base_dir), limit, captured_file_path),
+            static_route_handler(base_dir, limit, |_| "index.html"),
         );
     }
 
@@ -1051,24 +1048,30 @@ where
 ///
 /// The bare prefix is a directory request, which is answered with its
 /// `index.html`; everything beneath it names its own file through the captured
-/// tail. A [`Cow`] because only the tail is a value the request carries: the
-/// index name is a constant borrowed for the life of the process, so serving it
-/// costs no allocation to say what it is.
+/// tail. `select` may borrow from the request: the description copies the path
+/// and the range fields it reads, so the read holds no borrow of the request.
 fn static_route_handler(
     base_dir: Arc<std::path::Path>,
     limit: Option<usize>,
-    select: impl Fn(&Request) -> Cow<'static, str> + Send + Sync + 'static,
+    select: fn(&Request) -> &str,
 ) -> RouteHandler {
     RouteHandler::Async(
         Box::new(move |req: &Request| {
-            let base_dir = Arc::clone(&base_dir);
-            let file_path = select(req);
-            Box::pin(async move {
-                super::static_files::read_bounded(&base_dir, &file_path, limit).await
-            }) as Pin<Box<dyn Future<Output = HandlerOutcome> + Send>>
+            let file = super::static_files::static_file(&base_dir, select(req))
+                .under(limit)
+                .ranges(req);
+            Box::pin(file.serve()) as Pin<Box<dyn Future<Output = HandlerOutcome> + Send>>
         }),
         ResponseOrigin::StaticFile,
     )
+}
+
+/// The URL path a static wildcard route captured beneath its prefix.
+///
+/// The route always captures its tail, so an absent capture is the empty path,
+/// which names the root directory and answers 404.
+fn captured_file_path(req: &Request) -> &str {
+    req.param("filepath").unwrap_or_default()
 }
 
 /// How one registered proxy route carries its answer back.

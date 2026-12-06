@@ -381,6 +381,64 @@ async fn proxy_forwards_headers() {
     runtime::request_shutdown();
 }
 
+/// Send one raw GET through the proxy and return its status and body.
+fn raw_proxy_get(proxy_addr: SocketAddr, path: &str) -> (u16, String) {
+    let mut stream = std::net::TcpStream::connect(proxy_addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let body = response
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_owned())
+        .expect("response has a header/body separator");
+    (common::status_from_raw(&response), body)
+}
+
+#[camber::test]
+async fn proxy_refuses_encoded_traversal_and_forwards_other_escapes() {
+    let mut backend = Router::new();
+    backend.get("/*rest", |req: &Request| {
+        let path = req.path().to_owned();
+        async move { Response::text(200, &path) }
+    });
+    let backend_addr = common::spawn_server(backend);
+
+    let mut main = Router::new();
+    main.proxy("/api", &format!("http://{backend_addr}"));
+    let main_addr = common::spawn_server(main);
+
+    // Each decodes to `..` after at most two lenient passes; the last keeps
+    // each malformed `%` as a literal byte on the first pass.
+    let refused = [
+        "/api/../x",
+        "/api/%2e%2e/x",
+        "/api/.%2E/x",
+        "/api/%252e%252e/x",
+        "/api/%%32e%%32e/x",
+    ];
+    for path in refused {
+        let (status, body) = raw_proxy_get(main_addr, path);
+        assert_eq!(status, 502, "{path}");
+        assert!(!body.contains("/x"), "{path} reached the upstream: {body}");
+    }
+
+    let forwarded = ["/api/caf%C3%A9/x", "/api/%zz/x", "/api/%2e%2e%2e/x"];
+    for path in forwarded {
+        let (status, body) = raw_proxy_get(main_addr, path);
+        assert_eq!(status, 200, "{path}");
+        assert_eq!(body, path.trim_start_matches("/api"), "{path}");
+    }
+
+    runtime::request_shutdown();
+}
+
 #[camber::test]
 async fn proxy_returns_502_on_backend_failure() {
     let mut main = Router::new();

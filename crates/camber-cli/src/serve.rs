@@ -87,22 +87,23 @@ struct OverlaySite {
 const UNHEALTHY_BODY: &str = "service unavailable";
 
 /// Serve one overlay request: local file first, then fall back to proxy.
+///
+/// The local file answers the request's single byte range, as a routed static
+/// mount does. A 416 is the file's answer and does not fall back.
 fn overlay(
     site: &Arc<OverlaySite>,
     req: &camber::http::Request,
 ) -> impl std::future::Future<Output = camber::http::HandlerOutcome> + Send + use<> {
-    let raw_path = req.param("proxy_path").unwrap_or("");
-    let file_path: Box<str> = match raw_path.is_empty() {
-        true => "index.html".into(),
-        false => raw_path.into(),
-    };
+    let file_path = overlay_file_path(req);
+    let file = camber::http::static_file(&site.base_dir, file_path).ranges(req);
+    let file_path: Box<str> = file_path.into();
     let site = Arc::clone(site);
     let proxy_fut = camber::http::proxy_forward(req, &site.backend, "");
     // No `spawn_blocking` here: the static-file entry point offloads its own
     // filesystem work, so wrapping it would only put one blocking thread in
     // front of another.
     async move {
-        match camber::http::serve_file(&site.base_dir, &file_path).await {
+        match file.serve().await {
             Ok(file_resp) if file_resp.status() != 404 => Ok(file_resp),
             Ok(_) => overlay_fallback(&site, proxy_fut).await,
             // The overlay still falls back, but a refused file is a
@@ -120,6 +121,16 @@ fn overlay(
                 overlay_fallback(&site, proxy_fut).await
             }
         }
+    }
+}
+
+/// The URL path one overlay request names under the site's root.
+///
+/// The bare root, and a capture that is empty, name `index.html`.
+fn overlay_file_path(req: &camber::http::Request) -> &str {
+    match req.param("proxy_path") {
+        Some(captured) if !captured.is_empty() => captured,
+        _ => "index.html",
     }
 }
 
