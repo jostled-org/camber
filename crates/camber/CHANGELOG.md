@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0](https://github.com/jostled-org/camber/compare/camber-v0.17.0...camber-v0.18.0) - 2026-12-06
+
+### Added
+
+- *(runtime)* [**breaking**] add a single-thread local runtime for tasks that need not be Send
+- *(http)* serve modern static assets with ranges and decoded paths
+
+### Fixed
+
+- *(http)* answer 400 for malformed static path escapes
+
 ## [0.17.0](https://github.com/jostled-org/camber/compare/camber-v0.16.0...camber-v0.17.0) - 2026-12-06
 
 ### Fixed

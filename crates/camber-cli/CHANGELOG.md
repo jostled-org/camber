@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1](https://github.com/jostled-org/camber/compare/camber-cli-v0.14.0...camber-cli-v0.14.1) - 2026-12-06
+
+### Added
+
+- *(http)* serve modern static assets with ranges and decoded paths
+
+### Fixed
+
+- *(http)* answer 400 for malformed static path escapes
+
 ## [0.14.0](https://github.com/jostled-org/camber/compare/camber-cli-v0.13.3...camber-cli-v0.14.0) - 2026-12-06
 
 ### Fixed
