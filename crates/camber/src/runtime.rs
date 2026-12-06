@@ -5,11 +5,12 @@ use crate::resource::registry::ResourceRegistry;
 use crate::resource::{MIN_HEALTH_INTERVAL, Resource};
 use crate::resource_lifecycle::{admit_health_coordinator, run_startup_health, shutdown_resources};
 use crate::runtime_state::{
-    RuntimeConfig, RuntimeContextGuard, RuntimeInner, drain_root_scope, install_runtime,
-    stop_cancel_watcher, teardown_runtime,
+    ExecutorFlavor, RuntimeConfig, RuntimeContextGuard, RuntimeInner, default_worker_threads,
+    drain_root_scope, install_runtime, stop_cancel_watcher, teardown_runtime,
 };
 use crate::runtime_test_support::{RuntimeController, RuntimeSchedule};
 use crate::tls::CertStore;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -97,9 +98,10 @@ impl RuntimeBuilder {
 
     /// Set the number of Tokio worker threads.
     ///
-    /// A value of `0` is rejected when the runtime starts.
+    /// A value of `0` is rejected when the runtime starts. A [`local`](Self::local)
+    /// runtime runs on one thread, so it refuses any value set here.
     pub fn worker_threads(mut self, n: usize) -> Self {
-        self.config.worker_threads = n;
+        self.config.worker_threads = Some(n);
         self
     }
 
@@ -322,13 +324,35 @@ impl RuntimeBuilder {
     where
         F: FnOnce() -> T,
     {
+        let startup = self.into_startup(ExecutorPlan::multi_thread)?;
+        run_inner_impl(startup, move || std::future::ready(f()))
+    }
+
+    /// Run this runtime on the calling thread instead of a worker pool.
+    ///
+    /// Every setting made on this builder carries over. One thread runs every
+    /// async task, so a task spawned with [`spawn_local`](crate::spawn_local)
+    /// may hold `!Send` state across `.await`. Setting
+    /// [`worker_threads`](Self::worker_threads) as well is refused at `run`
+    /// with `RuntimeError::InvalidArgument`.
+    #[must_use]
+    pub fn local(self) -> LocalRuntimeBuilder {
+        LocalRuntimeBuilder { builder: self }
+    }
+
+    /// Validate this configuration whole and resolve what the runtime starts
+    /// from, before any executor exists.
+    ///
+    /// `plan_for` judges the worker count against the executor flavor the
+    /// caller asked for. Both terminals refuse in the same order here, so a
+    /// local run reports the same first refusal a multi-thread run would.
+    fn into_startup(
+        self,
+        plan_for: fn(Option<usize>) -> Result<ExecutorPlan, crate::RuntimeError>,
+    ) -> Result<Startup, crate::RuntimeError> {
         reject_nested_runtime()?;
         self.validate_tls_options()?;
-        if self.config.worker_threads == 0 {
-            return Err(crate::RuntimeError::InvalidArgument(
-                "worker_threads must be at least 1".into(),
-            ));
-        }
+        let plan = plan_for(self.config.worker_threads)?;
         if let Some(error) = self.invalid_policy {
             return Err(error);
         }
@@ -375,18 +399,18 @@ impl RuntimeBuilder {
             None => None,
         };
 
-        run_inner_impl(
+        Ok(Startup {
             config,
-            self.test_schedule,
+            plan,
+            test_schedule: self.test_schedule,
             registry,
-            f,
             #[cfg(feature = "acme")]
             acme_state,
             #[cfg(feature = "dns01")]
             dns01,
             #[cfg(feature = "otel")]
-            self.otel_endpoint,
-        )
+            otel_endpoint: self.otel_endpoint,
+        })
     }
 
     /// Whether any TLS material was configured by hand — a resolver, or either
@@ -430,6 +454,169 @@ impl RuntimeBuilder {
 /// Create a RuntimeBuilder for configuring the runtime before running.
 pub fn builder() -> RuntimeBuilder {
     RuntimeBuilder::new()
+}
+
+/// Create a local runtime builder with the default configuration.
+///
+/// The same as `builder().local()`. To configure the runtime, call the
+/// [`RuntimeBuilder`] setters first and then [`RuntimeBuilder::local`].
+#[must_use]
+pub fn local() -> LocalRuntimeBuilder {
+    builder().local()
+}
+
+/// A runtime configuration that runs on the calling thread.
+///
+/// Made by [`RuntimeBuilder::local`] or [`local`]. Startup, the root scope,
+/// resources, servers, and teardown are those of [`RuntimeBuilder::run`]. The
+/// difference is the executor: one thread runs every async task, so
+/// [`spawn_local`](crate::spawn_local) can run `!Send` futures.
+///
+/// A local task that blocks its thread stops every local task, timer,
+/// connection, and `Send` task of the runtime until it returns. So the
+/// runtime refuses the calls that would block that thread. Inside it, the
+/// blocking `http::serve*` terminals and `ProxyHealthResource` return
+/// `RuntimeError::Http`. On its thread, `MpscSender::send` returns
+/// `RuntimeError::BlockingInAsyncContext` and `runtime::block_on` panics.
+pub struct LocalRuntimeBuilder {
+    builder: RuntimeBuilder,
+}
+
+impl std::fmt::Debug for LocalRuntimeBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalRuntimeBuilder")
+            .field("builder", &self.builder)
+            .finish()
+    }
+}
+
+impl LocalRuntimeBuilder {
+    /// Run the configured runtime on the calling thread, awaiting the future
+    /// `f` returns.
+    ///
+    /// The future needs neither `Send` nor `'static`. The startup, the
+    /// refusals, and the result are those of [`RuntimeBuilder::run`]. A nested
+    /// runtime is refused the same way. `worker_threads` set on the builder is
+    /// refused with `RuntimeError::InvalidArgument`.
+    pub fn run<F, Fut, T>(self, f: F) -> Result<T, crate::RuntimeError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = T>,
+    {
+        let startup = self.builder.into_startup(ExecutorPlan::local)?;
+        run_inner_impl(startup, f)
+    }
+}
+
+/// Everything a validated builder hands the runtime it starts.
+struct Startup {
+    config: RuntimeConfig,
+    plan: ExecutorPlan,
+    test_schedule: Option<Arc<RuntimeSchedule>>,
+    registry: ResourceRegistry,
+    #[cfg(feature = "acme")]
+    acme_state: Option<crate::acme::AcmeState<std::io::Error>>,
+    #[cfg(feature = "dns01")]
+    dns01: Option<crate::dns01::Dns01Startup>,
+    #[cfg(feature = "otel")]
+    otel_endpoint: Option<Box<str>>,
+}
+
+/// The executor a runtime asked for, validated before anything is built.
+#[derive(Clone, Copy)]
+enum ExecutorPlan {
+    MultiThread { worker_threads: usize },
+    Local,
+}
+
+impl ExecutorPlan {
+    /// A worker pool of the configured size, or of the default size when none
+    /// was configured.
+    fn multi_thread(worker_threads: Option<usize>) -> Result<Self, crate::RuntimeError> {
+        match worker_threads {
+            Some(0) => Err(crate::RuntimeError::InvalidArgument(
+                "worker_threads must be at least 1".into(),
+            )),
+            Some(worker_threads) => Ok(Self::MultiThread { worker_threads }),
+            None => Ok(Self::MultiThread {
+                worker_threads: default_worker_threads(),
+            }),
+        }
+    }
+
+    /// One thread, which leaves no worker count to configure.
+    fn local(worker_threads: Option<usize>) -> Result<Self, crate::RuntimeError> {
+        match worker_threads {
+            Some(_) => Err(crate::RuntimeError::InvalidArgument(
+                "worker_threads cannot be set on a local runtime, which runs on one thread".into(),
+            )),
+            None => Ok(Self::Local),
+        }
+    }
+}
+
+/// The Tokio executor one Camber runtime runs on.
+///
+/// Startup, the scope drain, and teardown drive it through these methods
+/// alone, so both flavors take one lifecycle path.
+enum Executor {
+    MultiThread(tokio::runtime::Runtime),
+    Local(tokio::runtime::LocalRuntime),
+}
+
+impl Executor {
+    fn build(plan: ExecutorPlan) -> Result<Self, crate::RuntimeError> {
+        match plan {
+            ExecutorPlan::MultiThread { worker_threads } => Ok(Self::MultiThread(
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(worker_threads)
+                    .enable_all()
+                    .build()?,
+            )),
+            ExecutorPlan::Local => Ok(Self::Local(
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build_local(tokio::runtime::LocalOptions::default())?,
+            )),
+        }
+    }
+
+    /// Drive `future` to completion on the calling thread.
+    fn block_on<F: Future>(&self, future: F) -> F::Output {
+        match self {
+            Self::MultiThread(executor) => executor.block_on(future),
+            Self::Local(executor) => executor.block_on(future),
+        }
+    }
+
+    /// The handle every child of the runtime launches through.
+    fn handle(&self) -> &TokioHandle {
+        match self {
+            Self::MultiThread(executor) => executor.handle(),
+            Self::Local(executor) => executor.handle(),
+        }
+    }
+
+    /// Which threads run the runtime's tasks.
+    ///
+    /// A `LocalRuntime` is neither `Send` nor `Sync`, so the thread that holds
+    /// it is the thread that drives it.
+    fn flavor(&self) -> ExecutorFlavor {
+        match self {
+            Self::MultiThread(_) => ExecutorFlavor::MultiThread,
+            Self::Local(_) => ExecutorFlavor::Local {
+                thread: std::thread::current().id(),
+            },
+        }
+    }
+
+    /// Stop the executor, waiting at most `window` for its tasks.
+    fn shutdown_timeout(self, window: Duration) {
+        match self {
+            Self::MultiThread(executor) => executor.shutdown_timeout(window),
+            Self::Local(executor) => executor.shutdown_timeout(window),
+        }
+    }
 }
 
 /// The resource budget `builder` froze, whether it was configured or defaulted.
@@ -492,7 +679,7 @@ fn test_server_policy() -> crate::http::ServerPolicy {
 /// doc-hidden seam.
 fn test_runtime_config() -> RuntimeConfig {
     RuntimeConfig {
-        worker_threads: tokio_default_worker_threads(),
+        worker_threads: Some(tokio_default_worker_threads()),
         server_policy: test_server_policy(),
         ..RuntimeConfig::default()
     }
@@ -518,18 +705,24 @@ where
     reject_nested_runtime()?;
     let config = test_runtime_config();
 
-    let tokio_rt = build_executor(config.worker_threads)?;
-    let (inner, context) =
-        establish_runtime(Some(tokio_rt.handle().clone()), config, None, None, None);
+    let executor = Executor::build(ExecutorPlan::multi_thread(config.worker_threads)?)?;
+    let (inner, context) = establish_runtime(
+        Some(executor.handle().clone()),
+        executor.flavor(),
+        config,
+        None,
+        None,
+        None,
+    );
 
     // The async test entry registers no resource, so it has no readiness pass
     // to refuse it and its value is already the one `finish_runtime` returns.
-    let scoped = run_scoped(&tokio_rt, &inner, || async { Ok(f().await) });
+    let scoped = run_scoped(&executor, &inner, || async { Ok(f().await) });
     let mut teardown = LifecycleFailureLog::new();
-    close_and_drain(&inner, &tokio_rt, &mut teardown);
+    close_and_drain(&inner, &executor, &mut teardown);
     record_internal_panic(&inner, &mut teardown);
 
-    finish_runtime(&inner, tokio_rt, context, teardown, scoped)
+    finish_runtime(&inner, executor, context, teardown, scoped)
 }
 
 /// Tokio's own default worker count.
@@ -552,15 +745,6 @@ pub fn tokio_default_worker_threads() -> usize {
         .unwrap_or(1)
 }
 
-/// Build the Tokio multi-thread executor one Camber runtime will run on.
-fn build_executor(worker_threads: usize) -> Result<tokio::runtime::Runtime, crate::RuntimeError> {
-    let executor = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(worker_threads)
-        .enable_all()
-        .build()?;
-    Ok(executor)
-}
-
 /// Establish one Camber runtime: assemble the shared state its children reach
 /// it through, publish it to an attached test schedule, and install it as this
 /// thread's runtime context.
@@ -576,9 +760,11 @@ fn build_executor(worker_threads: usize) -> Result<tokio::runtime::Runtime, crat
 /// The executor is taken as an `Option<Handle>` rather than as the owning
 /// `Runtime`, because the seam owns no executor: it establishes a runtime on
 /// whatever Tokio context is already entered, and `None` is what a runtime with
-/// nowhere to launch a child reports through `RuntimeInner::executor`.
+/// nowhere to launch a child reports through `RuntimeInner::executor`. The
+/// `flavor` says which threads run that executor's tasks.
 pub(crate) fn establish_runtime(
     tokio_handle: Option<TokioHandle>,
+    flavor: ExecutorFlavor,
     config: RuntimeConfig,
     test_schedule: Option<Arc<RuntimeSchedule>>,
     metrics_handle: Option<metrics_exporter_prometheus::PrometheusHandle>,
@@ -586,6 +772,7 @@ pub(crate) fn establish_runtime(
 ) -> (Arc<RuntimeInner>, RuntimeContextGuard) {
     let mut inner = RuntimeInner::with_config_and_schedule(config, test_schedule);
     inner.tokio_handle = tokio_handle;
+    inner.flavor = flavor;
     inner.metrics_handle = metrics_handle;
     inner.resources = resources;
 
@@ -608,7 +795,7 @@ pub(crate) fn establish_runtime(
 /// the caller's panic semantics are unchanged. Every failed assertion inside
 /// `#[camber::test]` takes this path.
 fn run_scoped<B, Fut>(
-    tokio_rt: &tokio::runtime::Runtime,
+    executor: &Executor,
     inner: &Arc<RuntimeInner>,
     body: B,
 ) -> ScopedOutcome<Fut::Output>
@@ -617,7 +804,7 @@ where
     Fut: std::future::Future,
 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        tokio_rt.block_on(crate::runtime_state::carry_runtime(
+        executor.block_on(crate::runtime_state::carry_runtime(
             Some(Arc::clone(inner)),
             body(),
         ))
@@ -644,18 +831,14 @@ type ScopedOutcome<T> = Result<T, Box<dyn std::any::Any + Send>>;
 /// for integration work under the same expiry. The registry then settles what
 /// the drain left and transfers its history once, before any resource shuts
 /// down.
-fn close_and_drain(
-    inner: &RuntimeInner,
-    tokio_rt: &tokio::runtime::Runtime,
-    log: &mut LifecycleFailureLog,
-) {
+fn close_and_drain(inner: &RuntimeInner, executor: &Executor, log: &mut LifecycleFailureLog) {
     // Mint before closing: an owner the closing latch wakes reads the expiry
     // at once, and must find it fixed.
     inner
         .shutdown_deadline_ref()
         .mint_at(tokio::time::Instant::now());
     inner.close_scope();
-    drain_root_scope(inner, tokio_rt.handle(), log);
+    executor.block_on(drain_root_scope(inner, log));
     inner.integrations().settle_into(log);
 }
 
@@ -698,39 +881,38 @@ pub fn run<F, T>(f: F) -> Result<T, crate::RuntimeError>
 where
     F: FnOnce() -> T,
 {
-    reject_nested_runtime()?;
-    run_inner_impl(
-        RuntimeConfig::default(),
-        None,
-        ResourceRegistry::from([]),
-        f,
-        #[cfg(feature = "acme")]
-        None,
-        #[cfg(feature = "dns01")]
-        None,
-        #[cfg(feature = "otel")]
-        None,
-    )
+    builder().run(f)
 }
 
-fn run_inner_impl<F, T>(
-    config: RuntimeConfig,
-    test_schedule: Option<Arc<RuntimeSchedule>>,
-    registry: ResourceRegistry,
-    f: F,
-    #[cfg(feature = "acme")] acme_state: Option<crate::acme::AcmeState<std::io::Error>>,
-    #[cfg(feature = "dns01")] dns01: Option<crate::dns01::Dns01Startup>,
-    #[cfg(feature = "otel")] otel_endpoint: Option<Box<str>>,
-) -> Result<T, crate::RuntimeError>
+/// Start the validated runtime, run `body`'s future inside it, and tear it
+/// down.
+///
+/// Both terminals enter here. The multi-thread one hands over a closure whose
+/// future is already complete, and the local one hands over the caller's.
+fn run_inner_impl<B, Fut, T>(startup: Startup, body: B) -> Result<T, crate::RuntimeError>
 where
-    F: FnOnce() -> T,
+    B: FnOnce() -> Fut,
+    Fut: Future<Output = T>,
 {
+    let Startup {
+        config,
+        plan,
+        test_schedule,
+        registry,
+        #[cfg(feature = "acme")]
+        acme_state,
+        #[cfg(feature = "dns01")]
+        dns01,
+        #[cfg(feature = "otel")]
+        otel_endpoint,
+    } = startup;
+
     // Resolved first: a recorder the process refuses is a startup failure, and
     // failing before an executor is built means nothing has to be unwound to
     // report it.
     let metrics_handle = install_metrics(config.metrics_enabled)?;
 
-    let tokio_rt = build_executor(config.worker_threads)?;
+    let executor = Executor::build(plan)?;
 
     // The OTLP exporter is installed HERE, in the function that shuts it down,
     // and after the last step that can return early. `init_exporter` leaves a
@@ -743,19 +925,20 @@ where
     // teardown at the bottom.
     #[cfg(feature = "otel")]
     if let Some(endpoint) = otel_endpoint {
-        tokio_rt.block_on(async { crate::http::otel::init_exporter(&endpoint) })?;
+        executor.block_on(async { crate::http::otel::init_exporter(&endpoint) })?;
     }
 
     let (inner, context) = establish_runtime(
-        Some(tokio_rt.handle().clone()),
+        Some(executor.handle().clone()),
+        executor.flavor(),
         config,
         test_schedule,
         metrics_handle,
         published_registry(&registry),
     );
 
-    // Run the user closure inside tokio's block_on so that tokio::spawn_blocking
-    // and other tokio APIs are available on this thread.
+    // Run the user body inside the executor's block_on so that
+    // tokio::spawn_blocking and other tokio APIs are available on this thread.
     let runtime_scope = || async {
         // The DNS-01 owner is admitted inside the established runtime, so its
         // zone queries follow ownership admission, and its first certificate
@@ -776,18 +959,18 @@ where
                     #[cfg(feature = "acme")]
                     acme_state,
                 );
-                Ok(f())
+                Ok(body().await)
             }
         }
     };
     // The closure's return closes root-scope admission and fires ScopeClosing.
     // It is not a shutdown request: ShutdownSignal stays unset. An unwinding
     // closure reaches the same close, which is why the run is caught.
-    let scoped = run_scoped(&tokio_rt, &inner, runtime_scope);
+    let scoped = run_scoped(&executor, &inner, runtime_scope);
 
-    let teardown = account_for_teardown(&inner, &tokio_rt, &registry);
+    let teardown = account_for_teardown(&inner, &executor, &registry);
 
-    finish_runtime(&inner, tokio_rt, context, teardown, scoped)
+    finish_runtime(&inner, executor, context, teardown, scoped)
 }
 
 /// Stop every owner this runtime is responsible for, in teardown order, and
@@ -798,28 +981,28 @@ where
 /// been stopped yet and its own disposition belongs in the same account.
 fn account_for_teardown(
     inner: &RuntimeInner,
-    tokio_rt: &tokio::runtime::Runtime,
+    executor: &Executor,
     registry: &ResourceRegistry,
 ) -> LifecycleFailureLog {
     let mut teardown = LifecycleFailureLog::new();
 
     // The root scope drains before anything else: no child the executor can
     // stop may still reach a registered resource once shutdown starts.
-    close_and_drain(inner, tokio_rt, &mut teardown);
+    close_and_drain(inner, executor, &mut teardown);
     record_internal_panic(inner, &mut teardown);
 
-    shutdown_runtime_services(inner, tokio_rt, registry, &mut teardown);
+    shutdown_runtime_services(inner, executor, registry, &mut teardown);
     teardown
 }
 
 /// Stop services outside the root scope in their required teardown order.
 fn shutdown_runtime_services(
     inner: &RuntimeInner,
-    tokio_rt: &tokio::runtime::Runtime,
+    executor: &Executor,
     registry: &ResourceRegistry,
     log: &mut LifecycleFailureLog,
 ) {
-    stop_cancel_watcher(inner, tokio_rt.handle());
+    executor.block_on(stop_cancel_watcher(inner));
     shutdown_resources(inner, registry, log);
 
     #[cfg(feature = "otel")]
@@ -929,7 +1112,7 @@ pub(crate) fn admit_signal_watcher(inner: &Arc<RuntimeInner>) -> Result<(), crat
 /// leaves through the panic, not through the `Result`.
 fn finish_runtime<T>(
     inner: &RuntimeInner,
-    tokio_rt: tokio::runtime::Runtime,
+    executor: Executor,
     runtime_guard: RuntimeContextGuard,
     teardown: LifecycleFailureLog,
     scoped: ScopedOutcome<Result<T, crate::RuntimeError>>,
@@ -937,7 +1120,7 @@ fn finish_runtime<T>(
     teardown_runtime(inner);
     drop(runtime_guard);
 
-    stop_executor(inner, tokio_rt);
+    stop_executor(inner, executor);
 
     // Frozen only now, after every join or abandonment decision above has been
     // taken. Read BEFORE the unwind resumes: `resume_unwind` diverges.
@@ -968,11 +1151,11 @@ fn finish_runtime<T>(
 /// and elapsed time is not one: a window that ran out says the wait was bounded,
 /// not that an owner failed inside it. Reading the clock for a fact would
 /// manufacture a participant Camber cannot speak for.
-fn stop_executor(inner: &RuntimeInner, tokio_rt: tokio::runtime::Runtime) {
+fn stop_executor(inner: &RuntimeInner, executor: Executor) {
     let window = inner
         .shutdown_deadline()
         .safety_window(inner.config.server_policy.shutdown_timeout_value());
-    tokio_rt.shutdown_timeout(window);
+    executor.shutdown_timeout(window);
 }
 
 /// Report the startup refusal that kept the closure from running, logging the

@@ -58,9 +58,48 @@ let value = handle.await?;
 - `.await`
 - `.cancel()`
 
+### `spawn_local`
+
+Use `spawn_local` on a [local runtime](runtime.md#local-runtime) for futures that are not `Send`:
+
+```rust
+use camber::{RuntimeError, runtime};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn main() -> Result<(), RuntimeError> {
+    let names = runtime::local().run(|| async {
+        let names = Rc::new(RefCell::new(Vec::new()));
+        let writer = Rc::clone(&names);
+        camber::spawn_local(async move { writer.borrow_mut().push("local") }).await?;
+        let collected = names.borrow().clone();
+        Ok::<Vec<&str>, RuntimeError>(collected)
+    })??;
+    println!("{names:?}");
+    Ok(())
+}
+```
+
+The future needs `'static` but not `Send`, and it may hold `Rc` or `RefCell` across `.await`.
+The task is a root-scope child, like a `spawn_async` task: the runtime waits for it before
+`run` returns, a panic reaches only its own handle as `TaskPanicked`, and `cancel()` drops the
+future so `.await` returns `Cancelled`. A drain that expires aborts it, and its handle then
+resolves `TaskPanicked("task channel closed")`.
+
+`spawn_local` returns the same `AsyncJoinHandle<T>`. A refused spawn never polls the future,
+and its handle yields:
+
+- `NoRuntime` with no runtime context
+- `NoLocalRuntime` on a multi-thread runtime, or on a thread other than the local runtime's
+  own, such as a `camber::spawn` closure
+- `ScopeClosed` once the root scope has closed
+
+A local task that blocks its thread stalls every task, timer, and connection on that runtime.
+Move blocking work into `camber::spawn` and await its handle.
+
 ## Structured Concurrency
 
-Tasks spawned inside `runtime::run(...)` or `RuntimeBuilder::run(...)` are part of the runtime scope. Camber waits for them before returning.
+Tasks spawned inside `runtime::run(...)`, `RuntimeBuilder::run(...)`, or `LocalRuntimeBuilder::run(...)` are part of the runtime scope. Camber waits for them before returning.
 
 ## Fair Service Turns
 
@@ -151,6 +190,17 @@ Common methods:
 ## Async MPSC
 
 Use `channel::mpsc` when you want async receive semantics for future composition.
+
+`MpscSender` has two sends:
+
+- `send(value)` blocks the calling thread while the buffer is full. Use it from blocking code
+  such as a `camber::spawn` closure. Inside a current-thread runtime it returns
+  `BlockingInAsyncContext` instead of blocking. On a local runtime only the local thread is
+  refused: a blocking child of that runtime waits.
+- `send_async(value).await` waits without blocking the thread. Use it from async code, and
+  from local tasks in place of `send`.
+
+Both return `ChannelClosed` once the receiver is dropped.
 
 ## `select!`
 

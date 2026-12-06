@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::futures::TaskLocalFuture;
 
@@ -42,7 +42,9 @@ pub(crate) fn default_worker_threads() -> usize {
 /// Runtime configuration. Stored in RuntimeInner, read by server components.
 #[derive(Clone)]
 pub(crate) struct RuntimeConfig {
-    pub(crate) worker_threads: usize,
+    /// The worker count the caller set, or `None` for the default. A local
+    /// runtime refuses any set count, so the default is not filled in here.
+    pub(crate) worker_threads: Option<usize>,
     /// The complete outer service envelope, stored once.
     ///
     /// The runtime's header, request, transfer, shutdown, profiling, and
@@ -67,7 +69,7 @@ pub(crate) struct RuntimeConfig {
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
-            worker_threads: default_worker_threads(),
+            worker_threads: None,
             server_policy: crate::http::ServerPolicy::default(),
             tracing_enabled: false,
             metrics_enabled: false,
@@ -77,6 +79,44 @@ impl Default for RuntimeConfig {
             resource_budget: crate::ResourceBudget::default(),
             tls_config: None,
         }
+    }
+}
+
+/// Which threads run a runtime's async tasks.
+///
+/// A local runtime runs every async task on the one thread that called its
+/// `run`. Only that thread may launch a `!Send` task, and only that thread must
+/// never block, so the runtime records its identity.
+#[derive(Clone, Copy)]
+pub(crate) enum ExecutorFlavor {
+    /// Tokio's worker pool runs the tasks. The test seam that borrows an
+    /// ambient executor records this too: it owns no local runtime.
+    MultiThread,
+    /// One thread runs every task.
+    Local { thread: std::thread::ThreadId },
+}
+
+/// Where the calling thread stands against its runtime's executor.
+#[derive(Clone, Copy)]
+pub(crate) enum CallerThread {
+    /// The thread a local runtime runs every task on.
+    LocalOwner,
+    /// Another thread of a local runtime, such as a blocking child or a
+    /// resource callback worker.
+    LocalOther,
+    /// No local runtime constrains the thread: a multi-thread runtime, or no
+    /// runtime at all.
+    Unconstrained,
+}
+
+/// Where the calling thread stands against the runtime established for it.
+pub(crate) fn caller_thread() -> CallerThread {
+    match try_current_runtime().map(|inner| inner.flavor) {
+        Some(ExecutorFlavor::Local { thread }) if thread == std::thread::current().id() => {
+            CallerThread::LocalOwner
+        }
+        Some(ExecutorFlavor::Local { .. }) => CallerThread::LocalOther,
+        Some(ExecutorFlavor::MultiThread) | None => CallerThread::Unconstrained,
     }
 }
 
@@ -104,6 +144,7 @@ pub(crate) struct RuntimeInner {
     pub(crate) config: RuntimeConfig,
     pub(crate) metrics_handle: Option<metrics_exporter_prometheus::PrometheusHandle>,
     pub(crate) tokio_handle: Option<tokio::runtime::Handle>,
+    pub(crate) flavor: ExecutorFlavor,
     pub(crate) resources: Option<ResourceRegistry>,
 }
 
@@ -318,6 +359,7 @@ impl RuntimeInner {
             config,
             metrics_handle: None,
             tokio_handle: None,
+            flavor: ExecutorFlavor::MultiThread,
             resources: None,
         }
     }
@@ -463,10 +505,7 @@ impl RuntimeInner {
         self.admit_async(subsystem, capture_child_panic(body, sink))
     }
 
-    /// Admit one async child and spawn it behind a start gate, so the scope
-    /// registers the joinable handle before the child's body runs. The gate
-    /// closes the race between `tokio::spawn` returning a handle and the
-    /// child completing.
+    /// Admit one async child and spawn it on this runtime's executor.
     ///
     /// `subsystem` names a Camber-owned loop and is `None` for a user-owned
     /// child, which the application already holds its own handle to.
@@ -481,13 +520,58 @@ impl RuntimeInner {
         // Resolved before anything is counted, so a runtime with nowhere to run
         // the child refuses it instead of admitting one it cannot launch.
         let executor = self.executor()?;
+        self.admit_launched(subsystem, |gate, slot| {
+            executor.spawn(self.gated_scope_child(gate, body, slot))
+        })
+    }
+
+    /// Admit one user-owned `!Send` child and spawn it on the local runtime's
+    /// own thread.
+    ///
+    /// Refused with `NoLocalRuntime` before anything is counted when no local
+    /// runtime can run the child here.
+    pub(crate) fn admit_local<F>(self: &Arc<Self>, body: F) -> Result<(), crate::RuntimeError>
+    where
+        F: Future<Output = ()> + 'static,
+    {
+        self.require_local_thread()?;
+        self.admit_launched(None, |gate, slot| {
+            tokio::task::spawn_local(self.gated_scope_child(gate, body, slot))
+        })
+    }
+
+    /// Refuse a local spawn that Tokio's `spawn_local` would panic on: a
+    /// multi-thread runtime, a thread other than the local one, or the local
+    /// thread outside the runtime's own `block_on`.
+    fn require_local_thread(&self) -> Result<(), crate::RuntimeError> {
+        let entered = tokio::runtime::Handle::try_current().is_ok();
+        match (self.flavor, entered) {
+            (ExecutorFlavor::Local { thread }, true) if thread == std::thread::current().id() => {
+                Ok(())
+            }
+            _ => Err(crate::RuntimeError::NoLocalRuntime),
+        }
+    }
+
+    /// Admit one async child, launch it through `launch`, and register its
+    /// joinable handle before its body runs.
+    ///
+    /// Both spawn forms admit through here, so they share one admission path.
+    /// `launch` only chooses where the child runs. The child waits at a start
+    /// gate until the scope holds its handle, which closes the race between the
+    /// launch returning a handle and the child completing.
+    fn admit_launched<L>(
+        self: &Arc<Self>,
+        subsystem: Option<&str>,
+        launch: L,
+    ) -> Result<(), crate::RuntimeError>
+    where
+        L: FnOnce(Arc<tokio::sync::Notify>, ScopeSlot) -> tokio::task::JoinHandle<()>,
+    {
         let slot = self.admit(ChildKind::Async, subsystem)?;
         let id = slot.id;
         let gate = Arc::new(tokio::sync::Notify::new());
-        let handle = executor.spawn(carry_runtime(
-            Some(Arc::clone(self)),
-            gated_child(Arc::clone(&gate), body, slot),
-        ));
+        let handle = launch(Arc::clone(&gate), slot);
         // Aborted outside the guard: `abort` can drop a never-polled task
         // inline, and the dropped child's `ScopeSlot` retakes the same lock.
         //
@@ -506,6 +590,20 @@ impl RuntimeInner {
         self.pause_test_schedule(RuntimeCheckpoint::AdmissionRegistered);
         gate.notify_one();
         Ok(())
+    }
+
+    /// The future one admitted child runs as: held at its start gate, then
+    /// run under this runtime's context, releasing its slot when it ends.
+    fn gated_scope_child<F>(
+        self: &Arc<Self>,
+        gate: Arc<tokio::sync::Notify>,
+        body: F,
+        slot: ScopeSlot,
+    ) -> impl Future<Output = ()> + use<F>
+    where
+        F: Future<Output = ()>,
+    {
+        carry_runtime(Some(Arc::clone(self)), gated_child(gate, body, slot))
     }
 
     /// Admit one child to the root scope, or refuse it once admission closed.
@@ -824,7 +922,8 @@ impl ScopeState {
 /// child.
 struct TaskScope {
     state: Mutex<ScopeState>,
-    idle: Condvar,
+    /// Woken on every child exit, for the drain's async wait.
+    idle: tokio::sync::Notify,
     closing: LatchSignal,
     /// The first panic an internally-owned child raised. `Option` because no
     /// internal panic is the normal case, and first-write-wins because the
@@ -850,7 +949,7 @@ impl TaskScope {
                 async_children: BTreeMap::new(),
                 blocking_children: BTreeSet::new(),
             }),
-            idle: Condvar::new(),
+            idle: tokio::sync::Notify::new(),
             closing: LatchSignal::new(),
             internal_panic: Mutex::new(None),
             stopped: AtomicBool::new(false),
@@ -1056,7 +1155,7 @@ impl TaskScope {
         publish(drained);
         // Every exit wakes the drain, so its `ScopeWaitObserved` checkpoint
         // reports each count it passes through, not only the last one.
-        self.idle.notify_all();
+        self.idle.notify_waiters();
     }
 
     /// Take the close transition, answering whether it left the scope drained.
@@ -1078,41 +1177,67 @@ impl TaskScope {
     /// Returns how many children the boundary found outstanding — zero once
     /// the scope has drained.
     ///
+    /// An async wait, so the executor that runs the children keeps running
+    /// them while the drain waits. A local runtime has one thread, and a
+    /// blocking wait on it would stop the children the drain waits for.
+    ///
     /// The bound is tracked as an elapsed budget rather than an absolute
     /// instant: `shutdown_timeout` is clamped only from below, and every
     /// teardown runs this wait, so an absolute `Instant + Duration` would
     /// overflow and panic inside teardown on a caller-supplied duration near
-    /// `Duration::MAX`.
-    fn wait_timeout(&self, timeout: Duration, schedule: Option<&RuntimeSchedule>) -> usize {
-        let started = std::time::Instant::now();
+    /// `Duration::MAX`. Tokio's `timeout` saturates a wait that long itself.
+    async fn wait_idle(&self, timeout: Duration, schedule: Option<&RuntimeSchedule>) -> usize {
+        let started = tokio::time::Instant::now();
         let mut budget = timeout;
-        let mut state = self.lock();
-        while state.count > 0 {
-            let checkpoint = RuntimeCheckpoint::ScopeWaitObserved(state.count);
-            if let Some(schedule) = schedule.filter(|schedule| schedule.is_armed(checkpoint)) {
-                drop(state);
-                // A scheduling checkpoint alters ordering, never the bound: a
-                // test holding this pause — 5.T5 serves a whole request inside
-                // it — must not spend the drain's escalation budget, or the
-                // seam would manufacture the timeout it exists to observe.
-                let held = std::time::Instant::now();
-                schedule.pause(checkpoint);
-                budget = budget.saturating_add(held.elapsed());
-                state = self.lock();
-                continue;
-            }
-            let remaining = budget.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                return state.count;
-            }
-            let (next_state, result) = recover_poisoned(self.idle.wait_timeout(state, remaining));
-            state = next_state;
-            if result.timed_out() {
-                return state.count;
+        loop {
+            // Registered before the count is read, so an exit between the
+            // read and the wait still wakes the wait.
+            let mut exited = std::pin::pin!(self.idle.notified());
+            exited.as_mut().enable();
+            let count = self.count();
+            let checkpoint = RuntimeCheckpoint::ScopeWaitObserved(count);
+            let armed = schedule.filter(|schedule| schedule.is_armed(checkpoint));
+            let step = match (count, armed) {
+                (0, _) => ControlFlow::Break(0),
+                (_, Some(schedule)) => {
+                    budget = budget.saturating_add(hold_at(schedule, checkpoint));
+                    ControlFlow::Continue(())
+                }
+                (_, None) => {
+                    let remaining = budget.saturating_sub(started.elapsed());
+                    self.wait_for_exit(exited, remaining).await
+                }
+            };
+            if let ControlFlow::Break(outstanding) = step {
+                return outstanding;
             }
         }
-        0
     }
+
+    /// Wait up to `remaining` for one child exit, or break with the count the
+    /// expired wait found.
+    async fn wait_for_exit(
+        &self,
+        exited: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
+        remaining: Duration,
+    ) -> ControlFlow<usize> {
+        match tokio::time::timeout(remaining, exited).await {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(_) => ControlFlow::Break(self.count()),
+        }
+    }
+}
+
+/// Hold the drain at an armed checkpoint, and answer how long it was held.
+///
+/// A scheduling checkpoint alters ordering, never the bound: a test holding
+/// this pause — 5.T5 serves a whole request inside it — must not spend the
+/// drain's escalation budget, or the seam would manufacture the timeout it
+/// exists to observe. The caller adds the held time back to the budget.
+fn hold_at(schedule: &RuntimeSchedule, checkpoint: RuntimeCheckpoint) -> Duration {
+    let held = tokio::time::Instant::now();
+    schedule.pause(checkpoint);
+    held.elapsed()
 }
 
 /// Report a child that unwound between the drain boundary and its abort.
@@ -1361,10 +1486,24 @@ pub(crate) fn has_runtime() -> bool {
     }
 }
 
+/// The panic message `block_on` raises on a local runtime's own thread.
+const BLOCK_ON_LOCAL_THREAD: &str = "camber::runtime::block_on cannot block the local runtime's \
+own thread, which runs every task of that runtime; `.await` the future instead";
+
 /// Bridge an async future to synchronous context.
 ///
-/// Calls `block_in_place` + `Handle::block_on` internally. Use inside
-/// `runtime::run` closures or `camber::spawn` tasks to call async code.
+/// Use inside `runtime::run` closures, `camber::spawn` tasks, and `Resource`
+/// callbacks to call async code. On a multi-thread runtime it calls
+/// `block_in_place` and then `Handle::block_on`. On a local runtime's other
+/// threads, such as a `camber::spawn` blocking child, it calls
+/// `Handle::block_on`, and the local thread drives the future's timers and IO.
+///
+/// # Panics
+///
+/// On a local runtime's own thread. That thread runs every task, timer, and
+/// connection of the runtime, so a blocking wait there could never end.
+/// `.await` the future instead. It also panics outside a Tokio runtime, and on
+/// a current-thread Tokio runtime that Camber did not build.
 ///
 /// Tokio's `block_in_place` is called here directly, not through the total
 /// `task::block_in_place` wrapper. The wrapper exists to keep a current-thread
@@ -1374,7 +1513,26 @@ pub(crate) fn has_runtime() -> bool {
 /// message for another, so the bare call stays — it at least names the flavor
 /// mismatch it failed on.
 pub fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(f))
+    match caller_thread() {
+        CallerThread::LocalOwner => refuse_local_block_on(),
+        // Not the thread that drives the runtime: blocking it stalls no task,
+        // and it holds no worker core to hand back.
+        CallerThread::LocalOther => tokio::runtime::Handle::current().block_on(f),
+        CallerThread::Unconstrained => {
+            tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(f))
+        }
+    }
+}
+
+/// Unwind out of a `block_on` on a local runtime's own thread.
+///
+/// The documented panic of a signature that has no error to return. The
+/// payload is the message as a `&'static str`, so a caller that catches the
+/// unwind reads what to do instead. `resume_unwind` skips the panic hook, so
+/// the same message is also recorded as an ERROR event for the operator.
+fn refuse_local_block_on() -> ! {
+    tracing::error!("{BLOCK_ON_LOCAL_THREAD}");
+    std::panic::resume_unwind(Box::new(BLOCK_ON_LOCAL_THREAD))
 }
 
 #[must_use = "the runtime context is installed only while the returned guard lives"]
@@ -1412,16 +1570,17 @@ pub(crate) fn teardown_runtime(inner: &RuntimeInner) {
 /// Revoke, abort, and join the external cancellation watcher before resources
 /// begin shutting down. Clearing the identity first makes a watcher already
 /// inside `poll` stale before its abort can be observed.
-pub(crate) fn stop_cancel_watcher(inner: &RuntimeInner, executor: &tokio::runtime::Handle) {
+///
+/// The runtime's own executor drives this future, so the join also completes
+/// on a local runtime, whose one thread must run the aborted watcher.
+pub(crate) async fn stop_cancel_watcher(inner: &RuntimeInner) {
     let watcher = inner.take_current_cancel_watcher();
     let handle = match watcher {
         Some(watcher) => watcher.handle,
         None => return,
     };
     handle.abort();
-    let joined =
-        executor.block_on(async move { tokio::time::timeout(FORCED_JOIN_GRACE, handle).await });
-    match joined {
+    match tokio::time::timeout(FORCED_JOIN_GRACE, handle).await {
         Ok(Err(error)) if error.is_panic() => inner
             .scope
             .record_internal_panic(crate::task::panic_to_error(error.into_panic())),
@@ -1445,30 +1604,27 @@ pub(crate) fn stop_cancel_watcher(inner: &RuntimeInner, executor: &tokio::runtim
 /// The scope settles as one participant and its children as another: the root
 /// scope reports whether its own bounded drain finished, and the background
 /// children report whether the forced stop got their joins back.
-pub(crate) fn drain_root_scope(
+///
+/// One future for both executor flavors, driven by the runtime's own
+/// executor: the wait and the forced stop both let that executor keep running
+/// the children they wait for.
+pub(crate) async fn drain_root_scope(
     inner: &RuntimeInner,
-    executor: &tokio::runtime::Handle,
     log: &mut crate::lifecycle::LifecycleFailureLog,
 ) {
     let shutdown = inner.shutdown_deadline();
+    let schedule = inner.test_schedule.as_deref();
     let remaining = shutdown.bounded(
         &ShutdownOwner::ROOT_SCOPE,
         inner.config.server_policy.shutdown_timeout_value(),
     );
-    let outstanding = inner
-        .scope
-        .wait_timeout(remaining, inner.test_schedule.as_deref());
-    match outstanding {
+    match inner.scope.wait_idle(remaining, schedule).await {
         0 => shutdown.settle(
             &ShutdownOwner::ROOT_SCOPE,
             ParticipantDisposition::Completed,
         ),
         count => {
-            executor.block_on(
-                inner
-                    .scope
-                    .force_stop(&shutdown, inner.test_schedule.as_deref()),
-            );
+            inner.scope.force_stop(&shutdown, schedule).await;
             log.record(
                 LifecycleParticipant::RootScope,
                 LifecyclePhase::GracefulDrain,

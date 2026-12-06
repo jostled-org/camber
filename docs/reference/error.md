@@ -13,7 +13,7 @@ The variants cluster into a few stable buckets:
 - service resource admission: `Turn(TurnRefused)`
 - configured service deadlines: `DeadlineExceeded(DeadlineBoundary)`
 - configured byte maximums: `LimitExceeded(ByteBoundary)`
-- runtime context and task lifecycle: `NoRuntime`, `ScopeClosed`, `Lifecycle`
+- runtime context and task lifecycle: `NoRuntime`, `NoLocalRuntime`, `ScopeClosed`, `Lifecycle`
 - request and API misuse: `BadRequest`, `InvalidArgument`
 - unparseable request payloads: `MalformedBody`, `Multipart`
 - request payloads Camber refused to keep reading: `RequestBodyLimit`, `RequestBodyUnreadable`
@@ -28,13 +28,14 @@ The exact enum is documented in rustdoc. The useful public rule is that Camber k
 
 ## Runtime Context and Task Lifecycle
 
-`spawn`, `spawn_async`, and the other runtime-requiring entry points report three outcomes that are not failures of the work itself:
+`spawn`, `spawn_async`, `spawn_local`, and the other runtime-requiring entry points report these outcomes, which are not failures of the work itself:
 
 - `NoRuntime` — the call was made with no runtime context established. Nothing was spawned. A handle returned before a runtime exists yields this on `join`/`.await`.
+- `NoLocalRuntime` — `spawn_local` found a runtime, but no local runtime can run the task on this thread: the runtime is multi-thread, or the call came from a thread other than the local runtime's own, such as a `camber::spawn` closure. Nothing was spawned. See [Local Runtime](runtime.md#local-runtime).
 - `ScopeClosed` — a runtime exists, but its root scope has already closed to admission: the `run` closure returned, or shutdown was requested. Nothing was spawned. This is the defined disposition of a spawn inside the shutdown window, not a fault. In a handler it maps to `503`, not `500` — see [Handler Behavior](#handler-behavior).
 - a drain timeout — the graceful drain expired with `outstanding` children that had not exited on their own. `outstanding` counts children that failed to exit cooperatively, not children still running when the entry point returned. It reaches a caller only as a root-scope `LifecycleFailureKind::ScopeDrainTimeout { outstanding }` entry inside a `Lifecycle` aggregate.
 
-`NoRuntime` and `ScopeClosed` are distinct so a caller can tell "no runtime at all" from "too late".
+`NoRuntime` and `ScopeClosed` are distinct so a caller can tell "no runtime at all" from "too late". `NoLocalRuntime` is distinct from both: a runtime exists and admits, but not a `!Send` task on this thread. In a handler it maps to `500`, like `NoRuntime`.
 
 ## Service Turn Refusals
 

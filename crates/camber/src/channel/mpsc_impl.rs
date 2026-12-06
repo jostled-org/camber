@@ -4,8 +4,9 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 /// Create a bounded MPSC channel with the given capacity.
 ///
-/// `MpscSender` uses blocking send (safe from sync camber tasks).
-/// `MpscReceiver` uses async recv (designed for `spawn_async` / `every_async`).
+/// `MpscSender` sends with a blocking `send` (safe from sync camber tasks) or an
+/// async `send_async`. `MpscReceiver` uses async recv (designed for
+/// `spawn_async`, `spawn_local`, and `every_async`).
 pub fn mpsc<T>(cap: usize) -> Result<(MpscSender<T>, MpscReceiver<T>), RuntimeError> {
     match cap {
         0 => Err(RuntimeError::InvalidArgument(
@@ -33,8 +34,24 @@ impl<T> MpscSender<T> {
     /// blocking wait in the crate shares. The crossbeam-backed
     /// [`channel::sync`](crate::channel) halves predate that policy and still
     /// wait without it.
+    ///
+    /// On a local runtime's own thread this refuses with
+    /// `BlockingInAsyncContext`: that thread runs every task, including the
+    /// receiver. Use [`send_async`](Self::send_async) there.
     pub fn send(&self, value: T) -> Result<(), RuntimeError> {
         crate::task::wait_blocking(|| self.inner.blocking_send(value))?
+            .map_err(|_| RuntimeError::ChannelClosed)
+    }
+
+    /// Async send. Waits without blocking the thread while the buffer is full.
+    ///
+    /// Returns `Err(ChannelClosed)` when the receiver is dropped. Use it from
+    /// async code, and from a local runtime's tasks in place of
+    /// [`send`](Self::send).
+    pub async fn send_async(&self, value: T) -> Result<(), RuntimeError> {
+        self.inner
+            .send(value)
+            .await
             .map_err(|_| RuntimeError::ChannelClosed)
     }
 

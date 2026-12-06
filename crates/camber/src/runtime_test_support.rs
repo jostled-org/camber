@@ -1066,6 +1066,7 @@ pub fn install_runtime_context_without_request_deadlines() -> TestRuntimeContext
 fn install_configured_runtime_context(config: RuntimeConfig) -> TestRuntimeContext {
     let (inner, context) = crate::runtime::establish_runtime(
         tokio::runtime::Handle::try_current().ok(),
+        crate::runtime_state::ExecutorFlavor::MultiThread,
         config,
         None,
         None,

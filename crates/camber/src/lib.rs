@@ -45,7 +45,8 @@
 //! - [`http::Request`] provides string-based access to params, query, headers,
 //!   cookies, and body
 //! - [`http::Response`] builds owned HTTP responses
-//! - [`spawn`] and [`spawn_async`] run structured background work
+//! - [`spawn`] and [`spawn_async`] run structured background work, and
+//!   [`spawn_local`] runs `!Send` work on a [`runtime::local`] runtime
 //! - [`Resource`] integrates long-lived dependencies into startup, health
 //!   checks, and shutdown
 //!
@@ -200,7 +201,9 @@ pub use lifecycle::{
 pub use resource::Resource;
 pub use runtime::RuntimeBuilder;
 pub use runtime::on_cancel;
-pub use task::{AsyncJoinHandle, JoinHandle, on_shutdown, race, race_all, spawn, spawn_async};
+pub use task::{
+    AsyncJoinHandle, JoinHandle, on_shutdown, race, race_all, spawn, spawn_async, spawn_local,
+};
 pub use time::timeout;
 pub use tls::CertStore;
 pub use tracing;

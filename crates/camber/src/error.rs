@@ -85,6 +85,12 @@ pub enum RuntimeError {
     #[error("no runtime context is established")]
     NoRuntime,
 
+    /// A local task was spawned where no local runtime can run it: on a
+    /// multi-thread runtime, or on a thread other than the local runtime's
+    /// own, such as a `camber::spawn` blocking child.
+    #[error("no local runtime runs on this thread")]
+    NoLocalRuntime,
+
     /// Admission was attempted at or after the root scope's close transition.
     #[error("task scope is closed to admission")]
     ScopeClosed,
