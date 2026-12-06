@@ -2073,9 +2073,12 @@ The captured path is a URL path. Camber decodes it once, one `/`-separated
 segment at a time, and then confines the result to the root. `%20` names a
 space, `%C3%A9` names `é`, and `%25` names a literal `%`. `+` stays a `+`.
 
+A malformed escape (`%zz`, `%4`, or a trailing `%`) breaks the URI grammar, and
+the answer is 400. Camber checks the whole path for one before it decodes any
+segment, so the answer does not depend on where the escape is.
+
 A segment names no file, and the answer is 404, when it:
 
-- holds a malformed escape (`%zz`, `%4`, or a trailing `%`);
 - decodes to bytes that are not UTF-8;
 - decodes to `..`, or to a name that holds `/`, `\`, or NUL.
 

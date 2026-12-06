@@ -420,6 +420,33 @@ root = "{root}"
     Ok(())
 }
 
+/// A path the local tree refuses as malformed still belongs to the upstream,
+/// which owns the URL space and may accept what the file server does not.
+#[test]
+fn cli_overlay_proxies_a_path_with_a_malformed_escape() -> Result<(), FixtureError> {
+    let dir = tempfile::tempdir()?;
+    // The literal name the undecoded path spells, so a local answer is possible
+    // only if the overlay read the path without judging its escapes.
+    std::fs::write(dir.path().join("%zz.txt"), "local literal")?;
+    let backend = Backend::one("proxy-malformed");
+    let root = dir.path().to_string_lossy();
+    let server = ServeFixture::start(&format!(
+        r#"
+[[site]]
+host = "overlay.test"
+proxy = "http://{}"
+root = "{root}"
+"#,
+        backend.addr()
+    ))?;
+    let response = server.request("overlay.test", "/%zz.txt")?;
+    assert_eq!(response.status, 200);
+    assert_eq!(&*response.body, "proxy-malformed");
+    server.shutdown()?;
+    backend.finish()?;
+    Ok(())
+}
+
 #[test]
 fn camber_serve_proxies_non_get_requests_even_when_root_is_present() -> Result<(), FixtureError> {
     let dir = tempfile::tempdir()?;

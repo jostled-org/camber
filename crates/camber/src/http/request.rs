@@ -1,7 +1,7 @@
 use super::admitted_body::{AdmittedBody, BodyClaim};
 use super::cookie::{self, CookiePairs};
 use super::disconnect::DisconnectSignal;
-use super::encoding::decode_hex_pair;
+use super::encoding::form_decode_into;
 use super::method::{Method, RequestMethod};
 use super::multipart::{self, MultipartReader};
 use super::rejection::RequestId;
@@ -830,38 +830,9 @@ fn decode_segment(
     match admission.admits(key) {
         false => None,
         true => {
-            let decoded_key = percent_decode_into(key, scratch);
-            let decoded_value = percent_decode_into(value, scratch);
+            let decoded_key = form_decode_into(key, scratch);
+            let decoded_value = form_decode_into(value, scratch);
             Some((decoded_key, decoded_value))
         }
-    }
-}
-
-fn percent_decode_into(encoded: &str, scratch: &mut Vec<u8>) -> Box<str> {
-    scratch.clear();
-    let raw = encoded.as_bytes();
-    let mut pos = 0;
-
-    while pos < raw.len() {
-        let (byte, advance) = decode_byte(raw, pos);
-        scratch.push(byte);
-        pos += advance;
-    }
-
-    match std::str::from_utf8(scratch) {
-        Ok(valid) => Box::from(valid),
-        Err(_) => String::from_utf8_lossy(scratch).into(),
-    }
-}
-
-/// Decode one byte from a percent-encoded sequence. Returns (byte, chars consumed).
-fn decode_byte(bytes: &[u8], i: usize) -> (u8, usize) {
-    match bytes[i] {
-        b'%' if i + 2 < bytes.len() => {
-            let decoded = decode_hex_pair(bytes[i + 1], bytes[i + 2]);
-            decoded.map_or((b'%', 1), |b| (b, 3))
-        }
-        b'+' => (b' ', 1),
-        b => (b, 1),
     }
 }

@@ -337,9 +337,6 @@ async fn static_file_paths_refuse_escapes_that_name_no_servable_file() {
     std::fs::create_dir(&root).unwrap();
     // Each literal name below is what the undecoded request would have named,
     // so a refusal here is the decoder's and not a missing file's.
-    std::fs::write(root.join("%zz.txt"), "malformed literal").unwrap();
-    std::fs::write(root.join("%4.txt"), "short literal").unwrap();
-    std::fs::write(root.join("trailing%"), "trailing literal").unwrap();
     std::fs::write(root.join("%FF.txt"), "invalid literal").unwrap();
     std::fs::write(root.join("sub%2Finner.txt"), "slash literal").unwrap();
     std::fs::write(root.join("sub%5Cinner.txt"), "backslash literal").unwrap();
@@ -356,9 +353,6 @@ async fn static_file_paths_refuse_escapes_that_name_no_servable_file() {
         "sub%2Finner.txt",
         "sub%5Cinner.txt",
         "inner%00.txt",
-        "%zz.txt",
-        "%4.txt",
-        "trailing%",
         "%FF.txt",
     ];
     for url_path in refused {
@@ -369,6 +363,49 @@ async fn static_file_paths_refuse_escapes_that_name_no_servable_file() {
         );
     }
     assert_eq!(served_directly(&root, "sub/inner.txt").await.status(), 200);
+}
+
+#[camber::test]
+async fn static_file_paths_with_malformed_escapes_are_bad_requests() {
+    let dir = temp_dir_with_files(&[]);
+    // Each literal name below is what the undecoded request would have named,
+    // so a 400 here is the syntax check's and not a missing file's.
+    for literal in ["%zz.txt", "%4.txt", "trailing%"] {
+        std::fs::write(dir.path().join(literal), "literal").unwrap();
+    }
+
+    // The syntax of the whole path is judged before any segment's meaning, so
+    // a segment that names no file never hides a later malformed escape.
+    let malformed = [
+        "%zz.txt",
+        "%4.txt",
+        "trailing%",
+        "%2e%2e/%zz.txt",
+        "missing/%zz.txt",
+        "%zz.txt/..",
+    ];
+    for url_path in malformed {
+        assert_eq!(
+            served_directly(dir.path(), url_path).await.status(),
+            400,
+            "{url_path}",
+        );
+    }
+}
+
+#[camber::test]
+async fn static_files_route_answers_a_malformed_escape_with_400() {
+    let dir = temp_dir_with_files(&[("%zz.txt", "literal")]);
+    let mut router = Router::new();
+    router.static_files("/assets", dir.path().to_str().unwrap());
+
+    let addr = common::spawn_server(router);
+    let refused: ClientResponse = http::get(&format!("http://{addr}/assets/%zz.txt"))
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 400);
+
+    runtime::request_shutdown();
 }
 
 #[camber::test]
