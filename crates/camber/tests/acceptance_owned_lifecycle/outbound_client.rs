@@ -945,7 +945,12 @@ impl StreamHeld {
                 Pace::UntilClosed,
             ],
             Self::HeadHandoff | Self::WaitingDemand => held_head_steps(),
-            Self::UndeliveredChunk | Self::NoDemand => held_body_steps(),
+            Self::UndeliveredChunk => {
+                let mut steps = held_body_steps();
+                steps.insert(1, Pace::Gate);
+                steps
+            }
+            Self::NoDemand => held_body_steps(),
         }
     }
 
@@ -1072,6 +1077,14 @@ async fn released_after_leaving(
     owner_reached(watched, what, ready).await
 }
 
+/// The handler signals its first pending demand before the peer sends the
+/// held chunk. Only the journey can resume the handler after the trigger.
+#[derive(Default)]
+struct StreamPause {
+    demand_pending: Notify,
+    resume: Notify,
+}
+
 /// Run the held route's stream as far as `held`, wait there when the phase
 /// parks, and report how the body ended.
 ///
@@ -1081,24 +1094,26 @@ async fn held_stream(
     client: Arc<Client>,
     url: Arc<str>,
     held: StreamHeld,
-    resume: Arc<Notify>,
+    pause: Arc<StreamPause>,
 ) -> Result<u16, RuntimeError> {
     let head: StreamHead = stream_get(&client, &url).await;
     let response: ClientStreamResponse = head?;
     let status: u16 = response.status();
     if matches!(held, StreamHeld::HeadHandoff) {
-        resume.notified().await;
+        pause.resume.notified().await;
     }
     let mut body: ClientBody = response.into_body();
     if matches!(held, StreamHeld::NoDemand) {
         let first: StreamNext = body.next().await;
         first?;
-        resume.notified().await;
+        pause.resume.notified().await;
     }
     let mut next = std::pin::pin!(body.next());
     let polled: Poll<StreamNext> = poll_once(next.as_mut()).await;
     if matches!(held, StreamHeld::UndeliveredChunk) {
-        resume.notified().await;
+        assert!(polled.is_pending(), "the gated demand already completed");
+        pause.demand_pending.notify_one();
+        pause.resume.notified().await;
     }
     let ended: StreamNext = match polled {
         Poll::Ready(ended) => ended,
@@ -1113,17 +1128,17 @@ fn streaming_router(
     client: Client,
     url: String,
     held: StreamHeld,
-    resume: &Arc<Notify>,
+    pause: &Arc<StreamPause>,
     ends: Sender<HandlerEnd>,
 ) -> Router {
     let client = Arc::new(client);
     let url: Arc<str> = url.into();
-    let resume = Arc::clone(resume);
+    let pause = Arc::clone(pause);
     let mut router = probe_router();
     router.get(HELD_PATH, move |_req: &Request| {
-        let (client, url, resume) = (Arc::clone(&client), Arc::clone(&url), Arc::clone(&resume));
+        let (client, url, pause) = (Arc::clone(&client), Arc::clone(&url), Arc::clone(&pause));
         let end = EndReport::new(&ends);
-        async move { end.answer(held_stream(client, url, held, resume).await) }
+        async move { end.answer(held_stream(client, url, held, pause).await) }
     });
     router
 }
@@ -1200,7 +1215,7 @@ struct StreamJourney<'a> {
     edge: &'a ClientDnsEdge,
     watched: &'a ScopedTransferOwner,
     ended: &'a Receiver<HandlerEnd>,
-    resume: &'a Notify,
+    pause: &'a StreamPause,
     held: StreamHeld,
     trigger: Trigger,
 }
@@ -1209,9 +1224,16 @@ impl StreamJourney<'_> {
     /// Wait until the handler's stream is held in its phase.
     fn reached(&mut self) -> Result<(), String> {
         let (upstream, watched, edge) = (&mut *self.upstream, self.watched, self.edge);
-        let held = self.held.edge();
+        let phase = self.held;
+        let pause = self.pause;
         on_peers(self.peers, async move {
-            match held {
+            if matches!(phase, StreamHeld::UndeliveredChunk) {
+                within_watchdog(pause.demand_pending.notified())
+                    .await
+                    .ok_or_else(|| "the handler never parked its demand".to_owned())?;
+                upstream.open_gate();
+            }
+            match phase.edge() {
                 HeldEdge::Lookup => within_watchdog(edge.held())
                     .await
                     .ok_or_else(|| "the lookup was never held".to_owned()),
@@ -1265,7 +1287,7 @@ impl StreamJourney<'_> {
         let before = self.held.owned().then(|| self.watched.streamed());
         let kept_open = self.trigger.apply(inbound);
         let released = self.released();
-        self.resume.notify_one();
+        self.pause.resume.notify_one();
         let end = self.ended.recv_timeout(BOUND).ok();
         drop(kept_open);
         StreamObserved {
@@ -1294,22 +1316,16 @@ fn assert_held_stream_ends(held: StreamHeld, trigger: Trigger) {
     let watched = watch_streams(addr);
     let edge = ClientDnsEdge::new();
     edge.hold();
-    let resume = Arc::new(Notify::new());
+    let pause = Arc::new(StreamPause::default());
     let (ends, ended) = channel();
-    let router = streaming_router(
-        held.client(addr, &edge),
-        held.url(addr),
-        held,
-        &resume,
-        ends,
-    );
+    let router = streaming_router(held.client(addr, &edge), held.url(addr), held, &pause, ends);
     let journey = StreamJourney {
         peers: &peers,
         upstream: &mut upstream,
         edge: &edge,
         watched: &watched,
         ended: &ended,
-        resume: &resume,
+        pause: &pause,
         held,
         trigger,
     };
@@ -1868,13 +1884,13 @@ fn assert_failed_head_delivery_leaves_no_orphan() {
 
     let mut peer = WatchedPeer::bind(held_head_steps());
     arm_delivery_edge(CONTEXT, &peer.watched, edge);
-    let resume = Arc::new(Notify::new());
+    let pause = Arc::new(StreamPause::default());
     let (ends, ended) = channel();
     let router = streaming_router(
         unbounded_client(),
         peer.url,
         StreamHeld::Headers,
-        &resume,
+        &pause,
         ends,
     );
 
