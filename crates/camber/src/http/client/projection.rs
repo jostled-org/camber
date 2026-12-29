@@ -71,14 +71,18 @@ pub(super) fn inspection_result(error: &reqwest::Error) -> Result<[u8; 32], Runt
 /// else is a transport failure: an unknown fact is not guessed into a narrower
 /// category.
 pub fn client_error_projection(error: &reqwest::Error) -> ClientError {
-    match error {
-        error if error.is_builder() => ClientError::Configuration,
-        error if error.is_dns() => ClientError::Dns,
-        error if let Some(cause) = tls_cause(error) => tls_failure(cause),
-        error if error.is_timeout() => ClientError::Timeout(ClientTimeout::Transport),
-        error if error.is_connect() => ClientError::Connect,
-        error if error.is_redirect() => ClientError::Redirect(ClientRedirect::HopLimit),
-        _ => ClientError::Transport,
+    if error.is_builder() {
+        return ClientError::Configuration;
+    }
+    if error.is_dns() {
+        return ClientError::Dns;
+    }
+    match tls_cause(error) {
+        Some(cause) => tls_failure(cause),
+        None if error.is_timeout() => ClientError::Timeout(ClientTimeout::Transport),
+        None if error.is_connect() => ClientError::Connect,
+        None if error.is_redirect() => ClientError::Redirect(ClientRedirect::HopLimit),
+        None => ClientError::Transport,
     }
 }
 

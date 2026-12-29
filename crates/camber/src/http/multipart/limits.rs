@@ -73,26 +73,10 @@ const _: () = {
     assert!(defaults.max_chunk_bytes > 0);
     assert!(defaults.max_parser_buffer_bytes > 0);
     assert!(defaults.max_boundary_bytes <= PROTOCOL_MAX_BOUNDARY_BYTES);
-    assert!(defaults.max_parser_buffer_bytes >= default_required_parser_buffer_bytes());
+    let capacity = defaults.max_parser_buffer_bytes;
+    assert!(matches!(header_peak(&defaults), Some(peak) if peak <= capacity));
+    assert!(matches!(chunk_peak(&defaults), Some(peak) if peak <= capacity));
 };
-
-/// The parser buffer the defaults oblige, read through the same two peaks the
-/// checked build path reads.
-const fn default_required_parser_buffer_bytes() -> usize {
-    let defaults = MultipartLimits::DEFAULTS;
-    let header = match header_peak(&defaults) {
-        Some(peak) => peak,
-        None => usize::MAX,
-    };
-    let chunk = match chunk_peak(&defaults) {
-        Some(peak) => peak,
-        None => usize::MAX,
-    };
-    match header > chunk {
-        true => header,
-        false => chunk,
-    }
-}
 
 impl MultipartLimits {
     /// The bounds a route reads under when it narrows nothing.
