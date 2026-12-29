@@ -4,7 +4,9 @@ version = "0.2.2"
 edition.workspace = true
 autotests = false
 publish = false
+description = "Benchmark harness for Camber"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/jostled-org/camber"
 readme = "../../README.md"
 
 [lints]

@@ -1,4 +1,4 @@
-use camber::http::{self, IntoResponse, Request, Response, Router};
+use camber::http::{self, Request, Response, Router};
 use camber::{RuntimeError, runtime, tracing};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -66,21 +66,20 @@ fn register_middleware(router: &mut Router) {
         };
         async move {
             match downstream {
-                Some(future) => future.await,
-                None => Response::json(401, &serde_json::json!({"error": "unauthorized"}))
-                    .into_response(),
+                Some(future) => Ok(future.await),
+                None => Response::json(401, &serde_json::json!({"error": "unauthorized"})),
             }
         }
     });
     router.use_middleware(|req: &Request, next: http::Next| {
         let start = std::time::Instant::now();
-        let method = req.method();
+        let method: Box<str> = req.method().into();
         let path: Box<str> = req.path().into();
         let downstream = next.call(req);
         async move {
             let resp = downstream.await;
             tracing::info!(
-                method = method,
+                method = %method,
                 path = %path,
                 status = resp.status(),
                 latency_ms = start.elapsed().as_millis(),
