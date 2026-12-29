@@ -37,6 +37,12 @@ mod handshake;
 #[path = "component_websocket/handshake_properties.rs"]
 mod handshake_properties;
 #[cfg(feature = "ws")]
+#[path = "component_websocket/managed_sessions.rs"]
+mod managed_sessions;
+#[cfg(feature = "ws")]
+#[path = "component_websocket/message_limits.rs"]
+mod message_limits;
+#[cfg(feature = "ws")]
 #[path = "component_websocket/shared_binary_payloads.rs"]
 mod shared_binary_payloads;
 #[cfg(feature = "ws")]

@@ -16,6 +16,7 @@ use super::super::server_lifecycle::{
 use super::framing::shutdown_client_transport;
 use std::ops::ControlFlow;
 use std::sync::Arc;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 /// The client-side WebSocket transport both bridges take over after the `101`.
 ///
@@ -241,8 +242,12 @@ async fn await_upgrade(
 ///
 /// Both bridges start here, so the handshake role and the framing
 /// configuration are stated once rather than restated per bridge kind.
+///
+/// `config` is the selected route's framing policy. `None` keeps the
+/// transport's own defaults, which ordinary and proxied routes frame under.
 async fn upgrade_client_ws(
     on_upgrade: hyper::upgrade::OnUpgrade,
+    config: Option<WebSocketConfig>,
     context: &str,
 ) -> Option<ClientWs> {
     let upgraded = await_upgrade(on_upgrade, context).await?;
@@ -250,7 +255,7 @@ async fn upgrade_client_ws(
         tokio_tungstenite::WebSocketStream::from_raw_socket(
             hyper_util::rt::TokioIo::new(upgraded),
             tokio_tungstenite::tungstenite::protocol::Role::Server,
-            None,
+            config,
         )
         .await,
     )
@@ -291,10 +296,11 @@ type OpenBridge = (tokio::sync::watch::Receiver<ServerControl>, ClientWs);
 pub(super) async fn open_bridge(
     on_upgrade: hyper::upgrade::OnUpgrade,
     opening: BridgeOpening,
+    config: Option<WebSocketConfig>,
     context: &str,
 ) -> Option<OpenBridge> {
     let BridgeOpening { control, dispatch } = opening;
-    let mut stream = upgrade_client_ws(on_upgrade, context).await?;
+    let mut stream = upgrade_client_ws(on_upgrade, config, context).await?;
     match commit_dispatch(dispatch, &mut stream).await {
         ControlFlow::Break(()) => None,
         ControlFlow::Continue(()) => Some((control, stream)),

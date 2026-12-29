@@ -8,6 +8,7 @@ use super::rejection::RequestId;
 use crate::RuntimeError;
 use crate::runtime_state::recover_poisoned;
 use bytes::Bytes;
+use rustls::pki_types::CertificateDer;
 use serde::de::DeserializeOwned;
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -23,15 +24,12 @@ type KvPairs = Box<[(Box<str>, Box<str>)]>;
 /// peer is, whether the transport is TLS, the identity Camber minted for this
 /// request, and the signal that resolves this response's lifetime.
 ///
-/// [`RequestHead`] names exactly this bundle, so the dispatch paths thread one
-/// borrowed value rather than four parallel parameters that can only agree by
-/// construction. `Copy` because every field already is: a shared borrow, a
-/// `bool`, an `Option<IpAddr>`, and fixed inline identifier storage. Passing it
-/// by value therefore costs exactly what passing the fields separately cost,
-/// which is the whole argument for `Copy` here.
+/// The head borrows the certificate handle. Only an owned request needs its
+/// own reference to the connection's snapshot.
 #[derive(Clone, Copy)]
 pub(super) struct RequestOrigin<'a> {
     pub(super) remote_addr: Option<std::net::IpAddr>,
+    pub(super) certificates: Option<&'a Arc<[CertificateDer<'static>]>>,
     pub(super) is_tls: bool,
     pub(super) request_id: RequestId,
     /// The HTTP version this request arrived over.
@@ -54,6 +52,10 @@ pub(super) struct RequestHead<'a> {
 }
 
 impl<'a> RequestHead<'a> {
+    pub(super) fn peer_certificates(&self) -> Option<&[CertificateDer<'static>]> {
+        self.origin.certificates.map(AsRef::as_ref)
+    }
+
     /// Borrow metadata from a hyper request without consuming it.
     ///
     /// Infallible: a method outside Camber's route enum is still a request that
@@ -172,6 +174,7 @@ impl<'a> RequestHead<'a> {
             form_params: OnceLock::new(),
             cookie_params: OnceLock::new(),
             remote_addr: self.origin.remote_addr,
+            certificates: self.origin.certificates.cloned(),
             is_tls: self.origin.is_tls,
             request_id: self.origin.request_id,
             version: self.origin.version,
@@ -204,6 +207,7 @@ pub struct Request {
     form_params: OnceLock<KvPairs>,
     cookie_params: OnceLock<CookiePairs>,
     remote_addr: Option<std::net::IpAddr>,
+    certificates: Option<Arc<[CertificateDer<'static>]>>,
     is_tls: bool,
     request_id: RequestId,
     version: hyper::Version,
@@ -245,6 +249,7 @@ impl Request {
             form_params: OnceLock::new(),
             cookie_params: OnceLock::new(),
             remote_addr: origin.remote_addr,
+            certificates: origin.certificates.cloned(),
             is_tls: origin.is_tls,
             request_id: origin.request_id,
             version: origin.version,
@@ -373,6 +378,17 @@ impl Request {
     /// Return the remote IP address of the connecting client, if available.
     pub fn remote_addr(&self) -> Option<std::net::IpAddr> {
         self.remote_addr
+    }
+
+    /// Peer material reported by Rustls on the accepted TLS connection.
+    ///
+    /// With X.509 the leaf comes first. Resumption may reuse the earlier peer
+    /// identity. Raw public key configurations can report SPKI instead.
+    /// Cleartext, Unix, synthetic requests and absent client identities yield
+    /// `None`. Forwarded headers never supply this value. Check current access
+    /// rights for each request, even on a persistent connection.
+    pub fn peer_certificates(&self) -> Option<&[CertificateDer<'static>]> {
+        self.certificates.as_deref()
     }
 
     /// Whether this request arrived over a TLS connection.
@@ -700,6 +716,7 @@ impl RequestBuilder {
             form_params: OnceLock::new(),
             cookie_params: OnceLock::new(),
             remote_addr: None,
+            certificates: None,
             is_tls: false,
             // A built request has no transport; the version it reports is the
             // one every other field it carries would have arrived over.

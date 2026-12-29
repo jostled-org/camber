@@ -758,7 +758,7 @@ impl FrozenRouter {
             RouteHandler::Multipart(_) => Self::misdispatched(req, scope),
             RouteHandler::Sse(handler) => DispatchResult::Sse(Arc::clone(handler), req),
             #[cfg(feature = "ws")]
-            RouteHandler::WebSocket(handler) => DispatchResult::WebSocket(Arc::clone(handler), req),
+            RouteHandler::WebSocket(handler) => DispatchResult::WebSocket(handler.clone(), req),
             RouteHandler::Proxy {
                 backend,
                 prefix,

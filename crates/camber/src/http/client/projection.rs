@@ -6,6 +6,7 @@
 
 use super::super::checked_collect::CollectionFailure;
 use super::error::{ClientError, ClientRedirect, ClientTimeout};
+use super::trust::LeafObservation;
 use crate::RuntimeError;
 use std::error::Error;
 
@@ -30,11 +31,35 @@ fn next_cause<'a>(link: &'a (dyn Error + 'static)) -> Option<&'a (dyn Error + 's
     }
 }
 
-/// Whether a Rustls error is among the causes of `error`.
-fn has_tls_cause(error: &(dyn Error + 'static)) -> bool {
+/// The first Rustls failure in the bounded cause chain.
+fn tls_cause(error: &reqwest::Error) -> Option<&rustls::Error> {
+    let error: &(dyn Error + 'static) = error;
     std::iter::successors(Some(error), |link| next_cause(*link))
         .take(CAUSE_BOUND)
-        .any(|link| link.is::<rustls::Error>())
+        .find_map(|link| link.downcast_ref::<rustls::Error>())
+}
+
+fn observation(error: &rustls::Error) -> Option<LeafObservation> {
+    match error {
+        rustls::Error::Other(cause) => cause.0.downcast_ref::<LeafObservation>().copied(),
+        _ => None,
+    }
+}
+
+fn tls_failure(cause: &rustls::Error) -> ClientError {
+    match observation(cause) {
+        Some(LeafObservation::Mismatch(presented_sha256)) => {
+            ClientError::CertificateMismatch { presented_sha256 }
+        }
+        _ => ClientError::Tls,
+    }
+}
+
+pub(super) fn inspection_result(error: &reqwest::Error) -> Result<[u8; 32], RuntimeError> {
+    match tls_cause(error).and_then(observation) {
+        Some(LeafObservation::Inspected(digest)) => Ok(digest),
+        _ => Err(RuntimeError::Client(client_error_projection(error))),
+    }
 }
 
 /// The category one Reqwest failure belongs to.
@@ -49,7 +74,7 @@ pub fn client_error_projection(error: &reqwest::Error) -> ClientError {
     match error {
         error if error.is_builder() => ClientError::Configuration,
         error if error.is_dns() => ClientError::Dns,
-        error if has_tls_cause(error) => ClientError::Tls,
+        error if let Some(cause) = tls_cause(error) => tls_failure(cause),
         error if error.is_timeout() => ClientError::Timeout(ClientTimeout::Transport),
         error if error.is_connect() => ClientError::Connect,
         error if error.is_redirect() => ClientError::Redirect(ClientRedirect::HopLimit),

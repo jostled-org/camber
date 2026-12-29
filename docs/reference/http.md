@@ -159,6 +159,7 @@ stream; the connection carries later streams normally.
 - `req.query_pairs()`
 - `req.raw_query()`
 - `req.header("host")`
+- `req.peer_certificates()` — the immediate TLS peer's certificate chain, when available
 - `req.cookie("session")`
 - `req.body()`
 - `req.body_bytes()` — borrow the buffered bytes
@@ -168,6 +169,35 @@ stream; the connection carries later streams normally.
 - `req.multipart()`
 - `req.request_id()` — the identity Camber minted for this request, not the `X-Request-Id` header the peer sent
 - `req.on_disconnect()` — see [Observing Disconnect](#observing-disconnect)
+
+### Client certificate identity
+
+Configure the server's `rustls::ServerConfig` with a client certificate
+verifier and pass it to `ServerBuilder::tls`. Both `Request` and
+`BodyAdmissionContext` expose `peer_certificates()`. With X.509, the first
+certificate is the leaf. The chain has Rustls ordering and shares one backing
+allocation across HTTP/1.1 requests and concurrent HTTP/2 streams.
+
+```rust
+fn peer_id(request: &camber::http::Request) -> Option<[u8; 32]> {
+    request.peer_certificates()?.first().map(camber::tls::certificate_sha256)
+}
+```
+
+Use the same lookup in a body admission policy to reject a revoked identity
+before reading the upload. Recheck permissions for each request. Cleartext,
+Unix sockets, synthetic requests and connections without peer certificates
+return `None`. A forwarded certificate header cannot supply this identity.
+Behind a TLS terminator, the immediate peer is the terminator.
+
+Stream handlers receive the same view. For a WebSocket, refuse unauthorized
+upgrades in the middleware gate before the HTTP 101 response. In the direct
+callback factory, compute an owned identifier such as `peer_id(request)` and
+move it into the future. Camber drops the upgrade request before polling the
+future. The application decides when to recheck permissions. On a
+[managed route](#route-capacity-and-session-control), use
+`WsSession::peer_sha256()` to read the fingerprint and `WsSession::revoke()`
+to end an open session.
 
 ### Query Views
 
@@ -430,7 +460,7 @@ answers with the same status stay distinct.
 | `InvalidHeader` | `500` | `internal server error` | A response cannot be put on the wire |
 | `Application` | `400` | the message the handler declared safe | A handler returned `RuntimeError::BadRequest` |
 | `Middleware` | `400` or `500` | the declared message, or fixed text | A middleware frame failed |
-| `WebSocketHandshake` | `400`, `403`, or `426` | fixed handshake text | A handshake failed before `101` |
+| `WebSocketHandshake` | `400`, `403`, `426`, `431`, or `503` | fixed handshake text | A handshake failed before `101` |
 | `Proxy` | `502`, `503`, or `504` | `bad gateway`, `service unavailable`, `gateway timeout` | A proxied request failed before an upstream head |
 | `InternalService` | `500` or `503` | `internal server error`, `service unavailable` | Camber could not complete the request |
 
@@ -1079,12 +1109,156 @@ cause: its receives answer `None`, and its sends fail with `Io` of kind
 `ws_buffer_size` bounds each direction. Every sender clone enqueues through the
 same outbound queue. `send` completes when the frame enters that queue, not when
 its bytes reach the peer — the terminal table below decides whether an admitted
-frame is written or dropped. While the queue is full, `send` waits for a free
+frame is written or dropped. By default, while the queue is full, `send` waits for a free
 slot. `try_send` never waits and reports `ChannelFull` while the connection is
 open. Both report `WebSocketClosed(cause)` once it is over.
 
 A borrowed binary send copies the slice once, at admission. Cloning a sender
 copies the handle alone; it makes no zero-copy payload claim.
+
+### Route capacity and session control
+
+Use `ws_with_policy` for a direct callback that owns a `WsConn`. Use
+`ws_session` when Camber should run authorization, dispatch messages in order
+and report departures. Both operate on standard WebSocket text and binary
+messages. The application chooses its payload format.
+
+```rust,no_run
+use camber::http::{Router, WsMessage, WsPolicy};
+use std::time::Duration;
+
+fn devices(router: &mut Router, permitted: [u8; 32]) -> Result<(), camber::RuntimeError> {
+    let policy = WsPolicy::new()
+        .message_limit(64 * 1024)?
+        .connection_limit(256)?
+        .handler_timeout(Duration::from_secs(5))?
+        .heartbeat(Duration::from_secs(30), Duration::from_secs(10))?
+        .evict_slow_consumers(true);
+
+    router.ws_session(
+        "/devices",
+        policy,
+        move |session| async move { Ok(session.peer_sha256() == Some(permitted)) },
+        |call, message| async move {
+            match message {
+                WsMessage::Text(text) => call.try_send(&text),
+                WsMessage::Binary(bytes) => call.try_send_shared_binary(bytes),
+            }
+        },
+        |session, cause| async move {
+            camber::tracing::info!(path = session.path(), %cause, "device left");
+        },
+    );
+    Ok(())
+}
+```
+
+Each registration owns its connection slots. After handshake validation a
+full route answers `503` before the upgrade. The bridge holds the slot until
+its transport and callback settle. A failed handoff returns it automatically.
+The server-wide connection limit still applies. Registration of a replacement
+for the same method and route releases the old handler immediately.
+
+Managed routes default to 1,024 slots and 64 KiB per message. Raw routes keep
+the existing transport defaults unless configured. Heartbeats and automatic
+eviction are opt-in. The default invocation timeout is ten seconds. Durations
+must be positive and at most one day.
+
+**Identity and authorization.** Configure a TLS client certificate verifier
+when using the fingerprint in the example. Camber measures the path without
+its query and all header names and values before copying them. A managed
+handshake over 16 KiB gets `431`. The owned `WsSession` exposes `path`,
+`remote_addr`, `header`, `cookie` and `peer_sha256`. Headers can carry
+credentials. Avoid logging them or retaining the session beyond its use.
+
+The authorization callback runs once **after HTTP 101**. Only `Ok(true)`
+permits message dispatch. A refusal or error closes the session. Use
+middleware for an HTTP rejection before upgrading. Authorization and each
+message callback have independent deadlines. No callback starts a second
+message handler while the first is pending. The bounded receive queue applies
+backpressure while the handler runs.
+
+**Revocation.** Store a clone of `WsSession` with the application's device
+record. On permission loss, call `session.revoke()` even if the device is idle.
+The first successful call returns true. It cancels outstanding work and queued
+delivery. Bytes already written to the transport cannot be recalled. Use
+`same_connection` before deleting an entry during departure so that an old
+connection cannot remove its replacement. Raw callbacks can call
+`WsSender::revoke()` for the same termination behavior.
+
+**Replies and departures.** A `WsInvocation` offers immediate text, shared
+text and shared binary replies. An expired invocation returns `ScopeClosed`.
+Check current permissions through `call.session()` when an operation needs
+fresh authorization. A callback error or panic ends the session. The leave
+observer receives the session and its final `WsCloseCause` after active work
+is dropped. Its timeout is limited by the bridge's remaining settlement
+budget. Forced shutdown can cut the observer short. Keep required cleanup in
+drop guards.
+
+**Heartbeat and overload.** Each native Ping carries a distinct eight-byte
+nonce. Only a matching Pong answers it. The deadline begins at queue
+admission and the next interval starts after the answer. The bridge runs the
+timer while callbacks await. A full queue that cannot accept the probe ends
+the connection as `SlowConsumer`. A missed reply ends it as
+`HeartbeatExpired`. No JavaScript heartbeat code is required.
+
+With eviction enabled, a full immediate send or a waiting send that cannot
+enter the outbound queue within the handler timeout ends only that connection.
+Other peers can keep receiving the same shared payload. Without eviction,
+ordinary immediate sends report `ChannelFull` and waiting sends retain
+backpressure.
+
+### Shared text and bounded JSON
+
+Build a `WsText` once from a `String` or a static string. Cloning it for
+`WsSender::send_shared_text` or `try_send_shared_text` shares its UTF-8
+storage across queues and frames. The peer receives a text frame.
+`WsInvocation::try_send_shared_text` uses the same representation.
+
+`http::json_with_limit(&value, max_bytes)` stops serialization on the first
+write that would exceed the encoded UTF-8 byte limit. The limit applies to the
+JSON bytes, including quotes and escapes. No partial result is sent.
+`Response::json_with_limit(status, &value, max_bytes)`, both SSE writers'
+`json_with_limit` methods and `WsSender::send_json_with_limit` use that
+encoder. SSE framing is additional. WebSocket sends use the smaller of the
+encoding and route limits. For managed replies, encode once and pass the
+result to `try_send_shared_text` with `.into()`.
+
+### Message limits
+
+`router.ws_with_limit(path, max_message_bytes, handler)` registers a direct
+route that limits each message to `max_message_bytes` in both directions. It
+takes the same callback as `router.ws`. Only connections this route opens use
+the limit. Ordinary `ws` routes and proxied WebSockets keep their own framing.
+
+```rust
+router.ws_with_limit("/chat", 64 * 1024, |_req: &Request, mut conn: WsConn| async move {
+    while let Some(text) = conn.recv().await {
+        conn.send(&text).await?;
+    }
+    Ok(())
+})?;
+```
+
+The registration returns `InvalidArgument` for zero, and for a value so large
+that one message and its framing overflow a `usize`. A refused registration
+adds no route and keeps the route already on that path. Any limit from one byte
+up is valid.
+
+Incoming, the limit applies to the whole message, in payload bytes, however the
+peer fragments it. One frame carries at most the limit or 16 MiB, whichever is
+smaller. Camber refuses an oversized frame from its header, before it allocates
+the declared payload, and refuses a fragmented message before it keeps the
+crossing fragment. The connection then ends with `PeerDisconnected`, and the
+callback receives none of the excess. Control frames keep the protocol's
+125-byte bound.
+
+Outbound text and binary sends measure UTF-8 or payload bytes before copying
+or queueing. An oversized message returns
+`WebSocketMessageTooLarge { limit, attempted }`. A refused shared send drops
+only the handle it received. The connection stays open. Messages exactly at
+the limit remain eligible for admission. `send_json_with_limit` enforces the
+limit during serialization and returns `InvalidArgument` on encoding overflow.
 
 ### Cancellation
 
@@ -1150,7 +1324,8 @@ own handle after admission leaves every queued clone valid.
 
 All four report the same results: success means the frame entered this
 connection's bounded queue, `ChannelFull` means a live queue with no free slot,
-and `WebSocketClosed(cause)` means the connection is over. A refused shared send
+and `WebSocketClosed(cause)` means the connection is over. On a limited route,
+`WebSocketMessageTooLarge` means the payload is longer than the limit. A refused shared send
 drops only the handle it was given; every other clone of that payload is
 untouched. A pending shared send that is dropped releases its handle, as a
 refusal does.
@@ -1208,6 +1383,7 @@ The cause fixes what happens to the frames each queue still holds:
 | `PeerDisconnected` | cancel | deliver, then the cause | impossible |
 | `ReceiverDropped` | cancel | discard | attempt a normal close |
 | `SendersDropped` | drain | deliver, then the cause | send a normal close without awaiting the peer |
+| `Revoked`, `SlowConsumer`, `HeartbeatExpired`, `Unauthorized`, `HandlerExpired`, `HandlerFailed` | cancel | discard | none |
 
 Every cause closes send admission at once. A send already waiting for capacity
 fails there with `WebSocketClosed`.

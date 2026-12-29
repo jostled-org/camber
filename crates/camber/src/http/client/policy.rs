@@ -12,6 +12,7 @@ use std::time::Duration;
 /// absolute deadline as a call with retries to spare.
 #[derive(Clone)]
 pub(super) struct OperationPolicy {
+    pub(super) trust: super::trust::Trust,
     /// The bound on the whole operation, measured from its first poll.
     pub(super) total: Duration,
     /// The caller's absolute ceiling. It can end the operation before the

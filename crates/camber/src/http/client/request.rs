@@ -57,6 +57,19 @@ pub struct ClientRequest<'a> {
 }
 
 impl<'a> ClientRequest<'a> {
+    /// Apply [`Client::pin_server_certificate`] to just this operation.
+    ///
+    /// # Errors
+    /// Added roots or a different inherited or request pin conflict with
+    /// this choice and return `ClientError::Configuration`.
+    pub fn pin_server_certificate(mut self, sha256: [u8; 32]) -> Result<Self, RuntimeError> {
+        self.policy.trust = self
+            .policy
+            .trust
+            .with_leaf(super::trust::LeafMode::Pin(sha256))?;
+        Ok(self)
+    }
+
     /// Describe a request whose method is already a valid token.
     pub(super) fn described(
         client: &'a Client,
@@ -131,9 +144,18 @@ impl<'a> ClientRequest<'a> {
     ///
     /// The value is serialized once, here. A value that does not serialize
     /// returns `ClientError::Encode`.
-    pub fn json<T: Serialize + ?Sized>(mut self, value: &T) -> Result<Self, RuntimeError> {
-        let encoded =
-            serde_json::to_vec(value).map_err(|_| RuntimeError::Client(ClientError::Encode))?;
+    pub fn json<T: Serialize + ?Sized>(self, value: &T) -> Result<Self, RuntimeError> {
+        self.json_with_limit(value, usize::MAX)
+    }
+
+    /// Bound the encoded request body. Oversize and serialization failures return `ClientError::Encode`.
+    pub fn json_with_limit<T: Serialize + ?Sized>(
+        mut self,
+        value: &T,
+        max_bytes: usize,
+    ) -> Result<Self, RuntimeError> {
+        let encoded = crate::http::json_with_limit(value, max_bytes)
+            .map_err(|_| RuntimeError::Client(ClientError::Encode))?;
         self.description.replace_body(Bytes::from(encoded));
         self.description
             .replace_header(CONTENT_TYPE, APPLICATION_JSON, false);

@@ -1,8 +1,8 @@
 //! The one factory every outbound transport is built by.
 //!
-//! A reusable transport and a pinned one are the same Reqwest client with the
-//! same disabled behavior. A pinned one adds two settings: it uses no proxy,
-//! and it dials its origin only at the addresses its operation checked.
+//! Restricting addresses or selecting a leaf certificate gives the operation
+//! a private transport without proxies. Address restrictions fix the dial
+//! candidates. Certificate pins independently select the TLS verifier.
 //!
 //! Each terminal has a timer profile. A buffered transport arms Reqwest's read
 //! timer with the quiet interval. A streaming transport arms none, because the
@@ -18,7 +18,7 @@ use super::projection::client_error_projection;
 use crate::RuntimeError;
 use reqwest::Url;
 use std::borrow::Cow;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// A built client, or the category its build failed with.
@@ -76,9 +76,7 @@ pub(super) struct TransportSettings {
     pub(super) connect_timeout: Duration,
     /// The quiet interval, or `None` to arm no read timer.
     pub(super) idle: Option<Duration>,
-    /// The roots added to the platform's. They add trust and remove no
-    /// check.
-    pub(super) roots: Arc<[reqwest::Certificate]>,
+    pub(super) trust: super::trust::Trust,
 }
 
 /// The transport one operation sends through.
@@ -86,13 +84,12 @@ pub(super) struct TransportSettings {
 /// A borrowed one is the client's reusable transport, and its pool is the
 /// one every unrestricted buffered call of that client shares. An owned one
 /// is either a handle to that same reusable transport, held by a streamed
-/// call that outlives the borrow of its client, or a transport pinned to
-/// this operation's checked addresses, whose pool closes when the operation
-/// ends.
+/// call that outlives the borrow of its client, or a private transport whose
+/// pool closes when the operation ends.
 pub(super) type OperationTransport<'a> = Cow<'a, reqwest::Client>;
 
-/// Resolve and check `target` under `lifetime`, and build the transport that
-/// dials only its checked addresses.
+/// Build a private transport, resolving and checking addresses only when
+/// required by the egress policy.
 ///
 /// Every restricted operation of either terminal gets its transport here. The
 /// lookup wait ends with the operation, and a transport is built only for an
@@ -104,6 +101,9 @@ async fn pinned_transport(
     target: &Url,
     lifetime: &Lifetime,
 ) -> Result<reqwest::Client, RuntimeError> {
+    if !policy.pins_addresses() {
+        return build_client(settings, None).map_err(RuntimeError::Client);
+    }
     let pinned = lifetime
         .within(PinnedDestination::resolve(policy, edge, target))
         .await?
@@ -115,8 +115,7 @@ async fn pinned_transport(
 enum Route<'a> {
     /// Through the client's reusable transport and the pool it shares.
     Reusable(Cow<'a, reqwest::Client>),
-    /// Through a transport built for each origin and pinned to that origin's
-    /// checked addresses. The timer profile and TLS trust stay fixed.
+    /// Through a private transport with fixed timer and trust settings.
     Pinned {
         edge: Option<ClientDnsEdge>,
         settings: TransportSettings,
@@ -232,8 +231,8 @@ pub(super) fn build_client(
         .no_gzip()
         .no_brotli()
         .no_deflate()
-        .no_zstd()
-        .tls_certs_merge(settings.roots.iter().cloned());
+        .no_zstd();
+    let builder = settings.trust.configure(builder)?;
     let builder = match settings.idle {
         Some(idle) => builder.read_timeout(idle),
         None => builder,

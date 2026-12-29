@@ -121,3 +121,31 @@ impl AsyncSseWriter {
         self.tx.send(payload).await.map_err(|_| disconnected())
     }
 }
+
+impl SseWriter {
+    /// Send a JSON data field. The byte limit excludes SSE framing.
+    ///
+    /// # Errors
+    /// Encoding can fail before admission. A closed feed returns a broken pipe.
+    pub fn json_with_limit<T: serde::Serialize + ?Sized>(
+        &mut self,
+        value: &T,
+        max_bytes: usize,
+    ) -> Result<(), RuntimeError> {
+        self.data(&super::json_with_limit(value, max_bytes)?)
+    }
+}
+
+impl AsyncSseWriter {
+    /// Send a JSON data field. The byte limit excludes SSE framing.
+    ///
+    /// # Errors
+    /// Encoding can fail before admission. A closed feed returns a broken pipe.
+    pub async fn json_with_limit<T: serde::Serialize + ?Sized>(
+        &self,
+        value: &T,
+        max_bytes: usize,
+    ) -> Result<(), RuntimeError> {
+        self.data(&super::json_with_limit(value, max_bytes)?).await
+    }
+}

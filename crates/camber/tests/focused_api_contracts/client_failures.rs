@@ -99,7 +99,7 @@ struct Row {
     build: fn() -> ClientError,
 }
 
-const ROWS: [Row; 34] = [
+const ROWS: [Row; 35] = [
     Row {
         label: "configuration",
         category: "configuration",
@@ -184,6 +184,13 @@ const ROWS: [Row; 34] = [
         label: "tls",
         category: "tls",
         build: || ClientError::Tls,
+    },
+    Row {
+        label: "certificate mismatch",
+        category: "certificate-mismatch",
+        build: || ClientError::CertificateMismatch {
+            presented_sha256: [42; 32],
+        },
     },
     Row {
         label: "transport",
@@ -322,6 +329,7 @@ categories! {
     ClientError::Dns => "dns",
     ClientError::Connect => "connect",
     ClientError::Tls => "tls",
+    ClientError::CertificateMismatch { .. } => "certificate-mismatch",
     ClientError::Transport => "transport",
     ClientError::Timeout(ClientTimeout::Operation) => "timeout/operation",
     ClientError::Timeout(ClientTimeout::Attempt) => "timeout/attempt",
@@ -1358,7 +1366,7 @@ fn outcome_of(error: &ClientError) -> Option<&'static str> {
         ) => Some("invalid-request"),
         ClientError::Dns => Some("dns"),
         ClientError::Connect => Some("connect"),
-        ClientError::Tls => Some("tls"),
+        ClientError::Tls | ClientError::CertificateMismatch { .. } => Some("tls"),
         ClientError::Transport => Some("transport"),
         ClientError::Timeout(
             ClientTimeout::Operation

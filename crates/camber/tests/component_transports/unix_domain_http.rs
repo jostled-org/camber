@@ -49,7 +49,10 @@ fn uds_serves_http_request() {
         .header_timeout(Duration::from_millis(200))
         .run(|| {
             let mut router = Router::new();
-            router.get("/hello", |_: &Request| async { Response::text(200, "hi") });
+            router.get("/hello", |request: &Request| {
+                assert!(request.peer_certificates().is_none());
+                async { Response::text(200, "hi") }
+            });
             let listener = camber::net::listen(&sock_addr).unwrap();
             spawn(move || -> Result<(), RuntimeError> {
                 camber::http::serve_listener(listener, router)

@@ -142,6 +142,7 @@ mod async_proxy;
 mod body;
 pub(crate) mod body_admission;
 mod boundary;
+mod bounded_json;
 mod buffer_config;
 mod byte_range;
 mod checked_collect;
@@ -223,6 +224,7 @@ pub use admitted_body::AdmittedBody;
 pub use async_proxy::proxy_forward;
 pub use body_admission::{BodyAdmission, BodyAdmissionContext, RequestBodyMode};
 pub use boundary::{ByteBoundary, DeadlineBoundary};
+pub use bounded_json::json_with_limit;
 /// The reference-counted byte buffer Camber's streaming request bodies hand out.
 ///
 /// Re-exported because [`MultipartField::next_chunk`](self::MultipartField::next_chunk)
@@ -280,7 +282,10 @@ pub use static_files::{
 pub use stream::{IntoStreamResponse, StreamResponse, StreamSender};
 pub use transfer_budget::TransferBudget;
 #[cfg(feature = "ws")]
-pub use websocket::{WsCloseCause, WsConn, WsMessage, WsReceive, WsReceiver, WsSender};
+pub use websocket::{
+    WsCloseCause, WsConn, WsInvocation, WsMessage, WsPolicy, WsReceive, WsReceiver, WsSender,
+    WsSession, WsText,
+};
 
 pub(crate) use buffer_config::{BufferConfig, DEFAULT_CHANNEL_BUFFER};
 pub(crate) use util::{blocking_worker_failed, map_reqwest_error, strip_quotes};

@@ -23,7 +23,7 @@ use super::super::router::WsLauncher;
 use super::super::server_lifecycle::{ConnectionLifecycle, ConnectionPermit, ServerControl};
 use super::super::server_stop::{ServerStopState, StopPhase};
 use super::super::websocket::{
-    TerminalState, WsCloseCause, WsConn, WsMessage, WsReceiver, WsSender,
+    TerminalState, WsCloseCause, WsConn, WsMessage, WsMessageLimit, WsReceiver, WsSender,
 };
 use super::bridge_input::WsBridgeInput;
 use super::callback::{CallbackDeadline, run_beside, settle_callback};
@@ -57,15 +57,35 @@ pub(in crate::http) enum WsDirection {
 /// keep their concrete types inside it and inside the bridge future each launch
 /// builds, so the connection receives one concrete `GatedBridge` and no erased
 /// callback future.
-pub(in crate::http) fn direct_ws_launcher<H, Fut>(handler: H) -> WsLauncher
+///
+/// The route's byte policy is captured here too, beside the callback it was
+/// registered with. The launch is what route and host selection hand a
+/// connection, so a connection frames and sends under exactly the policy its
+/// own route chose, and a route that chose none keeps the transport defaults.
+pub(in crate::http) fn direct_ws_launcher<H, Fut>(
+    handler: H,
+    policy: super::super::WsPolicy,
+    managed: bool,
+) -> WsLauncher
 where
     H: Fn(&Request, WsConn) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<(), crate::error::RuntimeError>> + Send + 'static,
 {
     let handler = Arc::new(handler);
-    Arc::new(move |input: WsBridgeInput, start: BridgeStart| {
-        spawn_gated_bridge(start, bridge_ws_handler(input, Arc::clone(&handler)))
-    })
+    let slots = policy
+        .connections
+        .map(|count| Arc::new(tokio::sync::Semaphore::new(count)));
+    let launch = Arc::new(move |input: WsBridgeInput, start: BridgeStart| {
+        spawn_gated_bridge(
+            start,
+            bridge_ws_handler(input, Arc::clone(&handler), policy),
+        )
+    });
+    WsLauncher {
+        slots,
+        managed,
+        launch,
+    }
 }
 
 /// Admit the client's offer, select its first protocol, launch the registered
@@ -78,6 +98,18 @@ pub(in crate::http) async fn handle_ws_upgrade(
     lifecycle: &ConnectionLifecycle,
 ) -> Result<hyper::Response<HyperResponseBody>, WsRefusal> {
     let offer = ws_upgrade.admit(&req).map_err(WsRefusal::unnegotiated)?;
+    let slot = launch
+        .slots
+        .map(|slots| slots.try_acquire_owned())
+        .transpose()
+        .map_err(
+            |_| WsRefusal::unnegotiated(super::super::rejection::Rejected::ws_at_capacity()),
+        )?;
+    if launch.managed && !super::super::WsSession::fits(&req) {
+        return Err(WsRefusal::unnegotiated(
+            super::super::rejection::Rejected::ws_metadata_too_large(),
+        ));
+    }
     let selection = offer.protocols().first();
     let prepared = match prepare_ws_handoff(offer, selection, &req, lifecycle) {
         WsHandoffOutcome::Ready(prepared) => prepared,
@@ -93,24 +125,25 @@ pub(in crate::http) async fn handle_ws_upgrade(
                 req,
                 buffer_size,
                 attachment,
+                slot,
                 script,
                 permit,
             };
-            launch(input, start)
+            (launch.launch)(input, start)
         })
         .await
 }
 
 /// The two bounded queues one direct connection's application side owns.
 struct DirectQueues {
-    outbound: tokio::sync::mpsc::Receiver<WsMessage>,
+    outbound: tokio::sync::mpsc::Receiver<WsFrameMessage>,
     inbound: tokio::sync::mpsc::Sender<WsMessage>,
     /// Whether this connection still has a send handle, without being one.
     ///
     /// Weak on purpose: a strong clone here would keep the send queue open for
     /// as long as the bridge ran, which is the one thing the last sender
     /// dropping has to be able to say.
-    send_owners: tokio::sync::mpsc::WeakSender<WsMessage>,
+    send_owners: tokio::sync::mpsc::WeakSender<WsFrameMessage>,
 }
 
 /// Build both application queues at the configured capacity, and the facade the
@@ -129,7 +162,7 @@ async fn direct_queues(
         ConnectionOwnerEdge::WebSocketOutgoingBufferConfigured(buffer_size),
     )
     .await;
-    let (outgoing_tx, outgoing_rx) = tokio::sync::mpsc::channel::<WsMessage>(buffer_size);
+    let (outgoing_tx, outgoing_rx) = tokio::sync::mpsc::channel::<WsFrameMessage>(buffer_size);
     // Taken before the sender is handed out, because this is the only moment
     // the bridge holds it.
     let send_owners = outgoing_tx.downgrade();
@@ -152,8 +185,11 @@ async fn direct_queues(
     (queues, conn)
 }
 
-async fn bridge_ws_handler<H, Fut>(input: WsBridgeInput, handler: Arc<H>)
-where
+async fn bridge_ws_handler<H, Fut>(
+    input: WsBridgeInput,
+    handler: Arc<H>,
+    policy: super::super::WsPolicy,
+) where
     H: Fn(&Request, WsConn) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<(), crate::error::RuntimeError>> + Send + 'static,
 {
@@ -164,7 +200,9 @@ where
         attachment,
         script,
         permit,
+        slot,
     } = input;
+    let limit = policy.limit;
     // Taken before the opening is spent: what a callback may admit is decided
     // by which server owns this connection, and the attachment is what says.
     // The stop state travels for the same reason and is read at one moment
@@ -175,7 +213,13 @@ where
         stop,
         owner,
     } = callback_context;
-    let opened = open_bridge(on_upgrade, opening, "WebSocket client upgrade failed").await;
+    let opened = open_bridge(
+        on_upgrade,
+        opening,
+        limit.map(WsMessageLimit::transport_config),
+        "WebSocket client upgrade failed",
+    )
+    .await;
     let (mut control, stream) = match opened {
         Some(opened) => opened,
         None => {
@@ -183,7 +227,7 @@ where
             return;
         }
     };
-    let terminal = Arc::new(TerminalState::default());
+    let terminal = Arc::new(TerminalState::new(policy, stop.as_ref()));
     let (queues, conn) = direct_queues(buffer_size, &terminal, script.as_deref()).await;
     // Owned here, inline, not spawned. This future is the whole of the
     // callback's place in the owner tree: the bridge task is the connection's
@@ -212,6 +256,7 @@ where
             script.as_deref(),
         ),
     );
+    drop(slot);
     release_permit(permit, script.as_deref());
 }
 
@@ -316,6 +361,7 @@ fn direct_bridge<'a>(
     let (sink, source) = stream.split();
     DirectBridge {
         inbound: InboundPump {
+            terminal,
             source,
             frames: Some(queues.inbound.clone()),
             script,
@@ -355,7 +401,7 @@ struct DirectBridge<'a> {
     /// Read only where the receive owner's departure is weighed, and never
     /// upgraded into a held sender: what it answers is whether the application
     /// let go of one half or of the whole connection.
-    send_owners: tokio::sync::mpsc::WeakSender<WsMessage>,
+    send_owners: tokio::sync::mpsc::WeakSender<WsFrameMessage>,
     terminal: &'a TerminalState,
     /// The causal stop state this bridge's cause is committed against, and the
     /// callback's settlement deadline is fixed from.
@@ -399,7 +445,8 @@ impl DirectBridge<'_> {
     /// rather than a decision — [`Self::commit`] is what fixes the cause — so
     /// the order the sources are examined in within one turn ranks nothing.
     ///
-    /// The order is which source is asked first, and it is fixed rather than
+    /// An explicit end or expired heartbeat cancels pending writes. Among the
+    /// remaining sources, the order is fixed rather than
     /// left to the scheduler so that one turn always means the same thing. The
     /// write side is asked first because a successful send is a promise this
     /// connection already made, and a turn that answered before asking it would
@@ -418,6 +465,10 @@ impl DirectBridge<'_> {
             send_owners,
             ..
         } = self;
+        let heartbeat = self
+            .terminal
+            .heartbeat
+            .run(self.terminal.policy.heartbeat, send_owners);
         let stopped = next_control(control);
         let unreceived = receive_owner_left(receive_owner, send_owners);
         let received = inbound.run(send_owners);
@@ -425,6 +476,8 @@ impl DirectBridge<'_> {
         tokio::pin!(stopped, unreceived, received, written);
         tokio::select! {
             biased;
+            cause = self.terminal.closed() => cause,
+            cause = heartbeat => cause,
             cause = &mut written => cause,
             cause = &mut received => cause,
             () = &mut unreceived => WsCloseCause::ReceiverDropped,
@@ -509,7 +562,14 @@ impl DirectBridge<'_> {
     /// close it does not wait on.
     async fn owed_close(&mut self, cause: WsCloseCause) {
         match cause {
-            WsCloseCause::ServerCancelled | WsCloseCause::PeerDisconnected => {}
+            WsCloseCause::ServerCancelled
+            | WsCloseCause::PeerDisconnected
+            | WsCloseCause::Revoked
+            | WsCloseCause::Unauthorized
+            | WsCloseCause::HandlerExpired
+            | WsCloseCause::HandlerFailed
+            | WsCloseCause::SlowConsumer
+            | WsCloseCause::HeartbeatExpired => {}
             WsCloseCause::ServerShutdown => {
                 send_close(&mut self.outbound.sink).await;
                 LifecycleScript::pause_at_ws_terminal(
@@ -556,7 +616,7 @@ impl DirectBridge<'_> {
 /// senders left is exactly what makes that write side answer.
 async fn receive_owner_left(
     owner: &Option<tokio::sync::mpsc::Sender<WsMessage>>,
-    send_owners: &tokio::sync::mpsc::WeakSender<WsMessage>,
+    send_owners: &tokio::sync::mpsc::WeakSender<WsFrameMessage>,
 ) {
     match owner {
         Some(owner) => owner.closed().await,
@@ -586,7 +646,7 @@ enum ReceiveLoss {
 
 impl ReceiveLoss {
     /// Weigh a receive owner's departure against the send handles still live.
-    fn of(send_owners: &tokio::sync::mpsc::WeakSender<WsMessage>) -> Self {
+    fn of(send_owners: &tokio::sync::mpsc::WeakSender<WsFrameMessage>) -> Self {
         match send_owners.upgrade() {
             Some(_) => Self::HalfReleased,
             None => Self::WholeReleased,
@@ -604,7 +664,7 @@ impl ReceiveLoss {
 /// its own reason, and only one that ends for nothing else reports the stop.
 /// Every arm is named, so a phase added later has to be decided rather than
 /// inheriting an answer.
-fn stopped_or(phase: StopPhase, offered: WsCloseCause) -> WsCloseCause {
+pub(in crate::http) fn stopped_or(phase: StopPhase, offered: WsCloseCause) -> WsCloseCause {
     match phase {
         StopPhase::Cancelled | StopPhase::TimedOut => WsCloseCause::ServerCancelled,
         StopPhase::Running | StopPhase::Graceful | StopPhase::Finished => offered,
@@ -644,12 +704,19 @@ fn outbound_disposition(cause: WsCloseCause) -> OutboundDisposition {
         WsCloseCause::ServerCancelled
         | WsCloseCause::PeerClosed
         | WsCloseCause::PeerDisconnected
-        | WsCloseCause::ReceiverDropped => OutboundDisposition::Cancel,
+        | WsCloseCause::ReceiverDropped
+        | WsCloseCause::Revoked
+        | WsCloseCause::Unauthorized
+        | WsCloseCause::HandlerExpired
+        | WsCloseCause::HandlerFailed
+        | WsCloseCause::SlowConsumer
+        | WsCloseCause::HeartbeatExpired => OutboundDisposition::Cancel,
     }
 }
 
 /// The direction that owns the framed source and the receive queue's producer.
 struct InboundPump<'a> {
+    terminal: &'a TerminalState,
     source: SplitStream<ClientWs>,
     /// This direction's producer for the receive queue.
     ///
@@ -673,7 +740,7 @@ impl InboundPump<'_> {
     /// `send_owners` is read only to weigh a receive queue found closed.
     async fn run(
         &mut self,
-        send_owners: &tokio::sync::mpsc::WeakSender<WsMessage>,
+        send_owners: &tokio::sync::mpsc::WeakSender<WsFrameMessage>,
     ) -> WsCloseCause {
         loop {
             match self.step(send_owners).await {
@@ -692,7 +759,7 @@ impl InboundPump<'_> {
     /// them against a second terminal event and not the others.
     async fn step(
         &mut self,
-        send_owners: &tokio::sync::mpsc::WeakSender<WsMessage>,
+        send_owners: &tokio::sync::mpsc::WeakSender<WsFrameMessage>,
     ) -> ControlFlow<WsCloseCause> {
         use futures_util::StreamExt;
         let arrived = self.source.next().await;
@@ -705,6 +772,9 @@ impl InboundPump<'_> {
             ControlFlow::Continue(frame) => frame,
             ControlFlow::Break(()) => return ControlFlow::Break(WsCloseCause::PeerDisconnected),
         };
+        if let WsFrameMessage::Pong(bytes) = &frame {
+            self.terminal.heartbeat.pong(bytes);
+        }
         match frame.is_close() {
             true => ControlFlow::Break(WsCloseCause::PeerClosed),
             false => self.admit(frame, send_owners).await,
@@ -733,7 +803,7 @@ impl InboundPump<'_> {
     async fn admit(
         &self,
         frame: WsFrameMessage,
-        send_owners: &tokio::sync::mpsc::WeakSender<WsMessage>,
+        send_owners: &tokio::sync::mpsc::WeakSender<WsFrameMessage>,
     ) -> ControlFlow<WsCloseCause> {
         let message = match super::super::websocket::from_frame(frame) {
             Some(message) => message,
@@ -758,7 +828,9 @@ impl InboundPump<'_> {
 }
 
 /// What a peer frame the receive queue would not take does to its direction.
-fn unplaced(send_owners: &tokio::sync::mpsc::WeakSender<WsMessage>) -> ControlFlow<WsCloseCause> {
+fn unplaced(
+    send_owners: &tokio::sync::mpsc::WeakSender<WsFrameMessage>,
+) -> ControlFlow<WsCloseCause> {
     match ReceiveLoss::of(send_owners) {
         ReceiveLoss::HalfReleased => ControlFlow::Break(WsCloseCause::ReceiverDropped),
         ReceiveLoss::WholeReleased => ControlFlow::Continue(()),
@@ -768,7 +840,7 @@ fn unplaced(send_owners: &tokio::sync::mpsc::WeakSender<WsMessage>) -> ControlFl
 /// The direction that owns the framed sink and the send queue's consumer.
 struct OutboundPump<'a> {
     sink: SplitSink<ClientWs, WsFrameMessage>,
-    frames: tokio::sync::mpsc::Receiver<WsMessage>,
+    frames: tokio::sync::mpsc::Receiver<WsFrameMessage>,
     /// One admitted message taken off the queue and not yet written.
     ///
     /// Held on the pump rather than inside its running future, because that
@@ -778,7 +850,7 @@ struct OutboundPump<'a> {
     ///
     /// It stays here across the wait for sink readiness for the same reason,
     /// and leaves only into a sink that has already agreed to take it.
-    pending: Option<WsMessage>,
+    pending: Option<WsFrameMessage>,
     script: Option<&'a LifecycleScript>,
 }
 
@@ -877,9 +949,8 @@ impl OutboundPump<'_> {
     /// wants the frame written under a graceful stop stages the checkpoint's
     /// release before it wakes server control, so the coordinator's same turn
     /// advances this future into the sink.
-    async fn hand_over(&mut self, message: WsMessage) -> Result<(), WsError> {
+    async fn hand_over(&mut self, frame: WsFrameMessage) -> Result<(), WsError> {
         use futures_util::Sink;
-        let frame = super::super::websocket::into_frame(message);
         LifecycleScript::pause_at_direction(
             self.script,
             WebSocketDirectionEdge::OutboundFrameBuilt,

@@ -7,6 +7,13 @@ use super::server_lifecycle::{ConnectionLifecycle, ServerControl, wait_shutdown_
 use crate::net::accept;
 use std::sync::Arc;
 
+/// Immutable facts supplied by the accepted transport alone.
+#[derive(Clone)]
+pub(super) struct Peer {
+    pub(super) address: Option<std::net::IpAddr>,
+    pub(super) certificates: Option<Arc<[rustls::pki_types::CertificateDer<'static>]>>,
+}
+
 /// The transport-independent state one connection serves requests with.
 ///
 /// Both serve paths build the same per-request service from it; only the
@@ -16,7 +23,7 @@ pub(super) struct ConnectionState {
     ctx: Arc<ConnCtx>,
     lifecycle: ConnectionLifecycle,
     header_timeout: std::time::Duration,
-    remote_addr: Option<std::net::IpAddr>,
+    peer: Peer,
     runtime: Option<Arc<crate::runtime_state::RuntimeInner>>,
 }
 
@@ -34,7 +41,10 @@ impl ConnectionState {
             ctx,
             lifecycle,
             header_timeout,
-            remote_addr,
+            peer: Peer {
+                address: remote_addr,
+                certificates: None,
+            },
             runtime,
         }
     }
@@ -69,7 +79,7 @@ fn connection_service(
         router,
         ctx,
         lifecycle,
-        remote_addr,
+        peer,
         ..
     } = state;
     let lifecycle = Arc::new(lifecycle);
@@ -78,7 +88,8 @@ fn connection_service(
         let ctx = Arc::clone(&ctx);
         let lifecycle = Arc::clone(&lifecycle);
         let liveness = Arc::clone(&liveness);
-        async move { serve_request(request, &router, &ctx, remote_addr, &lifecycle, liveness).await }
+        let peer = peer.clone();
+        async move { serve_request(request, &router, &ctx, &peer, &lifecycle, liveness).await }
     })
 }
 
@@ -144,7 +155,7 @@ pub(super) async fn serve_owned_connection(
 async fn serve_owned_tls(
     stream: tokio::net::TcpStream,
     acceptor: tokio_rustls::TlsAcceptor,
-    state: ConnectionState,
+    mut state: ConnectionState,
     liveness: Arc<ConnectionLiveness>,
     mut control: tokio::sync::watch::Receiver<ServerControl>,
     #[cfg(feature = "ws")] retention: Arc<super::server_lifecycle::UpgradeRetention>,
@@ -159,6 +170,12 @@ async fn serve_owned_tls(
             None => return,
         },
     };
+    state.peer.certificates = tls_stream
+        .get_ref()
+        .1
+        .peer_certificates()
+        .filter(|chain| !chain.is_empty())
+        .map(Arc::from);
     serve_owned_stream(
         tls_stream,
         state,
@@ -1023,7 +1040,7 @@ async fn serve_request(
     request: hyper::Request<hyper::body::Incoming>,
     router: &ServerDispatch,
     ctx: &ConnCtx,
-    remote_addr: Option<std::net::IpAddr>,
+    peer: &Peer,
     lifecycle: &ConnectionLifecycle,
     liveness: Arc<ConnectionLiveness>,
 ) -> Result<hyper::Response<GuardedBody>, HandlerPanicked> {
@@ -1047,7 +1064,7 @@ async fn serve_request(
             super::rejection::RequestId::generate(),
             request.method(),
             request.uri(),
-            remote_addr,
+            peer.address,
             request.version(),
         ),
     );
@@ -1059,13 +1076,7 @@ async fn serve_request(
         lifecycle.stop(),
     ));
     let handled = crate::task::catch_panic_async(handle_request(
-        request,
-        router,
-        ctx,
-        remote_addr,
-        lifecycle,
-        lifetime,
-        &account,
+        request, router, ctx, peer, lifecycle, lifetime, &account,
     ))
     .await;
     drop(owner);

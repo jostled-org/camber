@@ -105,7 +105,7 @@ const MAX_SHORT_PAYLOAD: usize = 125;
 ///
 /// Any key satisfies the protocol's masking rule; a fixed one keeps a failing
 /// frame readable in a capture.
-const CLIENT_MASK: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
+pub const CLIENT_MASK: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
 
 /// Await `future` under `bound`, naming the site that was waiting.
 async fn within<F: Future>(context: &str, bound: Duration, future: F) -> F::Output {
@@ -404,9 +404,24 @@ pub async fn write_async_ws_frame(
         ..super::ws::RawFrame::complete(opcode, payload)
     }
     .encode();
-    lifecycle_event(context, stream.write_all(&frame))
+    try_write_async_raw(stream, &frame, context)
         .await
         .unwrap_or_else(|error| panic!("{context}: failed writing a frame: {error}"));
+}
+
+/// Write already-encoded bytes under the shared bound, and hand back the
+/// transport's answer.
+///
+/// The error is the caller's to read, for the reason
+/// [`super::ws::try_write_raw_frame`] gives: a row that expects the server to
+/// fail the connection mid-frame accepts a closed peer, and every other row
+/// does not. An expired bound is never an answer, so it still fails here.
+pub async fn try_write_async_raw(
+    stream: &mut TcpStream,
+    bytes: &[u8],
+    context: &str,
+) -> io::Result<()> {
+    lifecycle_event(context, stream.write_all(bytes)).await
 }
 
 /// Require that the transport is closed.

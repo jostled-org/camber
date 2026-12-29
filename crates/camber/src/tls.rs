@@ -9,6 +9,16 @@ use arc_swap::ArcSwap;
 use rustls::server::ResolvesServerCert;
 use rustls::sign::CertifiedKey;
 
+/// SHA-256 of the complete DER encoding of one certificate.
+///
+/// This identifies the exact bytes, including issuance and validity information.
+/// It neither authenticates the peer nor validates the certificate.
+#[must_use]
+pub fn certificate_sha256(certificate: &CertificateDer<'_>) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(certificate.as_ref()).into()
+}
+
 /// Atomic certificate store that supports hot-swapping at runtime.
 ///
 /// Wraps a `CertifiedKey` behind `ArcSwap` so new TLS connections pick up

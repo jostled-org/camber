@@ -116,3 +116,6 @@ mod websocket_callback_ownership;
 #[cfg(feature = "ws")]
 #[path = "acceptance_owned_lifecycle/websocket_directions.rs"]
 mod websocket_directions;
+#[cfg(feature = "ws")]
+#[path = "acceptance_owned_lifecycle/websocket_limits.rs"]
+mod websocket_limits;

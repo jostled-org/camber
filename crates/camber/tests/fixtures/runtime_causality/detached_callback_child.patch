@@ -1,7 +1,7 @@
 --- a/crates/camber/src/http/ws_proxy/direct.rs
 +++ b/crates/camber/src/http/ws_proxy/direct.rs
-@@ -26,7 +26,7 @@ use super::super::websocket::{
-     TerminalState, WsCloseCause, WsConn, WsMessage, WsReceiver, WsSender,
+@@ -26,7 +26,7 @@
+     TerminalState, WsCloseCause, WsConn, WsMessage, WsMessageLimit, WsReceiver, WsSender,
  };
  use super::bridge_input::WsBridgeInput;
 -use super::callback::{CallbackDeadline, run_beside, settle_callback};
@@ -9,7 +9,7 @@
  use super::framing::{
      WsError, WsFrameMessage, close_transport, drain_until_close, flush_transport, next_control,
      next_frame, send_close, shutdown_client_transport, until_abort,
-@@ -198,20 +198,10 @@ where
+@@ -216,21 +216,11 @@
          owner,
          script.as_deref(),
      );
@@ -31,6 +31,7 @@
 +    // it and no disposition is ever published about it.
 +    let (cause, _deadline) = run_beside(callback.as_mut(), bridge.run(&mut control)).await;
 +    bridge.finish(cause, &mut control).await;
+     drop(slot);
      release_permit(permit, script.as_deref());
  }
  

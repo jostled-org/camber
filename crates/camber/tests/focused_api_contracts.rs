@@ -120,3 +120,6 @@ mod runtime_results;
 mod service_budgets;
 #[path = "focused_api_contracts/streaming_multipart.rs"]
 mod streaming_multipart;
+#[cfg(feature = "ws")]
+#[path = "focused_api_contracts/websocket_limits.rs"]
+mod websocket_limits;

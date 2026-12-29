@@ -147,6 +147,14 @@ pub async fn named_tls_peer(
     reply: Vec<u8>,
 ) -> HaltableListener<NamedTlsEvent> {
     let config = tls_support::build_server_config(cert_pem, key_pem);
+    configured_tls_peer(config, reply).await
+}
+
+/// A peer with a test-selected protocol version and certificate resolver.
+pub async fn configured_tls_peer(
+    config: std::sync::Arc<rustls::ServerConfig>,
+    reply: Vec<u8>,
+) -> HaltableListener<NamedTlsEvent> {
     let reply: std::sync::Arc<[u8]> = reply.into();
     HaltableListener::bind(
         "the named TLS peer",

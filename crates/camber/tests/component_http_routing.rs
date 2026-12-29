@@ -51,6 +51,8 @@ mod audit_http_rate_limit;
 mod body_admission;
 #[path = "component_http_routing/bounded_client.rs"]
 mod bounded_client;
+#[path = "component_http_routing/bounded_json.rs"]
+mod bounded_json;
 #[path = "component_http_routing/client_body.rs"]
 mod client_body;
 #[path = "component_http_routing/client_egress.rs"]
@@ -87,6 +89,8 @@ mod hyper_transport;
 mod operation_commitment;
 #[path = "component_http_routing/path_parameters.rs"]
 mod path_parameters;
+#[path = "component_http_routing/peer_certificates.rs"]
+mod peer_certificates;
 #[path = "component_http_routing/policy_inspection.rs"]
 mod policy_inspection;
 #[path = "component_http_routing/query_parameters.rs"]

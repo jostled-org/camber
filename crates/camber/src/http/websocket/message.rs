@@ -29,24 +29,6 @@ pub enum WsReceive {
     Closed(WsCloseCause),
 }
 
-/// Turn one application message into the frame the transport writes.
-///
-/// Both arms reuse the caller's allocation: a `Box<str>` is already the buffer
-/// `Utf8Bytes` wants, and `Bytes` is already the buffer a binary frame wants.
-/// The copy a borrowed payload needs is taken once at the public admission
-/// boundary instead, where the borrow actually ends.
-///
-/// The binary arm moves the same handle the caller gave the sender, so the
-/// frame this hands back is backed by the caller's own allocation and not by a
-/// copy of it. A conversion that copied here would undo the whole shared path,
-/// one recipient at a time.
-pub(crate) fn into_frame(message: WsMessage) -> Message {
-    match message {
-        WsMessage::Text(text) => Message::Text(String::from(text).into()),
-        WsMessage::Binary(data) => Message::Binary(data),
-    }
-}
-
 /// Take the application message out of one received frame.
 ///
 /// `None` for every frame the application never sees. Ping, pong, and raw

@@ -1089,7 +1089,7 @@ pub(super) async fn handle_request(
     hyper_req: hyper::Request<hyper::body::Incoming>,
     dispatch: &ServerDispatch,
     ctx: &ConnCtx,
-    remote_addr: Option<std::net::IpAddr>,
+    peer: &super::conn::Peer,
     lifecycle: &ConnectionLifecycle,
     lifetime: ResponseLifetime,
     account: &Arc<CompletionAccount>,
@@ -1100,7 +1100,8 @@ pub(super) async fn handle_request(
     // this operation's clock already named it: every answer this request can get
     // — including one no exit produced — then names the same value.
     let origin = RequestOrigin {
-        remote_addr,
+        remote_addr: peer.address,
+        certificates: peer.certificates.as_ref(),
         is_tls: ctx.is_tls,
         request_id: account.request_id(),
         version: hyper_req.version(),

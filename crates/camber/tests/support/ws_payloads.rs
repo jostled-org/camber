@@ -160,6 +160,28 @@ pub fn payload_bytes(len: usize, tag: u8) -> Box<[u8]> {
         .collect()
 }
 
+/// A text of exactly `len` UTF-8 bytes: one ASCII `tag`, then two-byte
+/// characters, then one ASCII byte if the remainder is odd.
+///
+/// Mostly two-byte characters, so a byte limit that counted characters instead
+/// would admit a text past it.
+pub fn utf8_text(len: usize, tag: u8) -> Box<str> {
+    assert!(
+        len > 0 && tag.is_ascii(),
+        "a sized text needs a length and an ASCII tag"
+    );
+    let rest = len - 1;
+    let mut text = String::with_capacity(len);
+    text.push(char::from(tag));
+    (0..rest / 2).for_each(|_| text.push('é'));
+    match rest % 2 {
+        0 => {}
+        _ => text.push('a'),
+    }
+    assert_eq!(text.len(), len, "the sized text has the wrong length");
+    text.into_boxed_str()
+}
+
 /// One immutable payload over exactly `bytes`, and the witness for its backing
 /// allocation.
 pub fn witnessed_payload(bytes: &[u8], subject: &str) -> (Bytes, PayloadWitness) {
@@ -180,6 +202,28 @@ pub fn witnessed_payload(bytes: &[u8], subject: &str) -> (Bytes, PayloadWitness)
             subject: subject.into(),
         },
     )
+}
+
+/// A sibling clone still exposes the exact original bytes, and the backing goes
+/// only once every legitimate handle has.
+///
+/// The two halves belong together: a refusal that quietly retained its clone
+/// would keep the backing alive past this, and a refusal that corrupted the
+/// shared storage would fail the bytes first.
+pub async fn assert_released_leaving_the_sibling(
+    witness: &mut PayloadWitness,
+    sibling: Bytes,
+    expected: &[u8],
+    what: &str,
+) {
+    assert_payload_bytes(
+        &sibling,
+        expected,
+        &format!("the sibling clone after {what}"),
+    );
+    witness.assert_live("the sibling clone");
+    drop(sibling);
+    witness.assert_released(what).await;
 }
 
 /// Admit `clones` clones of one owner-backed payload through `sender`, and give
@@ -325,6 +369,16 @@ impl SharedPayloadFixture {
     /// fanout, or that read after giving up its connections, would otherwise
     /// take no frame at all and report that as delivery.
     pub async fn take_peer_frames_from(&mut self, first: usize, expected: &[u8], what: &str) {
+        self.take_opcode_from(first, BINARY, expected, what).await;
+    }
+
+    pub async fn take_opcode_from(
+        &mut self,
+        first: usize,
+        expected_opcode: u8,
+        expected: &[u8],
+        what: &str,
+    ) {
         assert!(
             first < self.clients.len(),
             "{what}: the row holds no recipient at or past {first}"
@@ -335,7 +389,7 @@ impl SharedPayloadFixture {
                 .await
                 .unwrap_or_else(|| panic!("{what}: recipient {recipient} closed before its frame"));
             assert_eq!(
-                opcode, BINARY,
+                opcode, expected_opcode,
                 "{what}: recipient {recipient} took opcode {opcode:#x}"
             );
             assert_payload_bytes(&payload, expected, what);
@@ -498,7 +552,7 @@ impl Admission {
                 Poll::Ready(sender.try_send_binary(payload))
             }),
             Self::BorrowedWaiting => measure_admission(senders, self.label(), |sender| {
-                admitted_now(sender.send_binary(payload))
+                poll_send_once(sender.send_binary(payload))
             }),
         }
     }
@@ -513,7 +567,7 @@ impl Admission {
     fn measure_shared(self, senders: &[WsSender], payload: &Bytes) -> AllocationInfo {
         match self.waits() {
             true => measure_admission(senders, self.label(), |sender| {
-                admitted_now(sender.send_shared_binary(payload.clone()))
+                poll_send_once(sender.send_shared_binary(payload.clone()))
             }),
             false => measure_admission(senders, self.label(), |sender| {
                 Poll::Ready(sender.try_send_shared_binary(payload.clone()))
@@ -542,13 +596,33 @@ pub fn measure_shared_admission(senders: &[WsSender], payload: &Bytes) -> Alloca
 /// hundred admissions in one poll spend Tokio's cooperative budget, and the
 /// queue would then answer `Pending` with a free slot — a yield the row's own
 /// loop forced, not a wait for capacity.
+///
+/// A refusal row asks the same question of the same poll: a send refused
+/// before it copied answers `Ready` here, inside the window that measured it.
 #[cfg(not(any(feature = "jemalloc", feature = "mimalloc")))]
-fn admitted_now(
+pub fn poll_send_once(
     send: impl std::future::Future<Output = Result<(), RuntimeError>>,
 ) -> Poll<Result<(), RuntimeError>> {
     tokio::task::unconstrained(send)
         .now_or_never()
         .map_or(Poll::Pending, Poll::Ready)
+}
+
+/// Run `operation` once, measuring only this thread's own allocation, and
+/// carry its answer out of the window.
+///
+/// For a row whose claim is what an operation that is refused, or a whole
+/// exchange driven on this thread, costs. The answer is held rather than
+/// asserted inside the window, for the reason [`measure_admission`] gives.
+#[cfg(not(any(feature = "jemalloc", feature = "mimalloc")))]
+pub fn measure_outcome<T>(operation: impl FnOnce() -> T) -> (AllocationInfo, T) {
+    assert_probe_calibrated();
+    let mut outcome = None;
+    let measured = allocation_counter::measure(|| outcome = Some(operation()));
+    (
+        measured,
+        outcome.expect("the measured operation ran inside its window"),
+    )
 }
 
 /// One admission window, taken over every sender given.
@@ -560,7 +634,7 @@ fn admitted_now(
 /// measurement is thread-local, so the transport workers writing these frames
 /// cannot reach it.
 #[cfg(not(any(feature = "jemalloc", feature = "mimalloc")))]
-fn measure_admission(
+pub fn measure_admission(
     senders: &[WsSender],
     kind: &str,
     mut admit: impl FnMut(&WsSender) -> Poll<Result<(), RuntimeError>>,

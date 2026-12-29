@@ -86,6 +86,7 @@ async fn bridge_ws_proxy(
     let opened = open_bridge(
         on_upgrade,
         attachment.into_opening(),
+        None,
         "WebSocket proxy client upgrade failed",
     )
     .await;

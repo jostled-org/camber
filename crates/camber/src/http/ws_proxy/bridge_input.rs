@@ -20,4 +20,5 @@ pub(in crate::http) struct WsBridgeInput {
     pub(super) attachment: BridgeAttachment,
     pub(super) script: Option<Arc<LifecycleScript>>,
     pub(super) permit: Arc<ConnectionPermit>,
+    pub(super) slot: Option<tokio::sync::OwnedSemaphorePermit>,
 }

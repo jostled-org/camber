@@ -1,4 +1,7 @@
+use super::super::server_stop::ServerStopState;
+use super::{WsPolicy, heartbeat::Heartbeat};
 use std::sync::OnceLock;
+use std::sync::{Arc, Weak};
 
 /// Why a direct WebSocket ended.
 ///
@@ -22,6 +25,18 @@ pub enum WsCloseCause {
     ReceiverDropped,
     /// The connection's last send handle was dropped.
     SendersDropped,
+    /// An application explicitly ended this session.
+    Revoked,
+    /// A bounded outbound admission failed under the eviction policy.
+    SlowConsumer,
+    /// No matching Pong was received by the deadline.
+    HeartbeatExpired,
+    /// Authorization or a message callback exceeded its deadline.
+    HandlerExpired,
+    /// Authorization did not grant access.
+    Unauthorized,
+    /// A managed message callback failed or panicked.
+    HandlerFailed,
 }
 
 impl std::fmt::Display for WsCloseCause {
@@ -34,18 +49,22 @@ impl WsCloseCause {
     /// Whether this cause drops the messages already queued for the receive
     /// owner.
     ///
-    /// Two causes do. A cancelled server is not keeping any promise about what
-    /// it had buffered, and a connection whose receive owner has gone has
-    /// nobody left to deliver to. Every other cause is an orderly end, and an
-    /// orderly end still owes the application the messages that arrived before
-    /// it.
+    /// Discard messages on cancellation, receiver loss or a policy terminal.
+    /// Other causes still deliver messages already owed to a receiver.
     ///
     /// Every arm is named. A wildcard here would hand a cause added later the
     /// answer that keeps the queue, with no compiler error to say a decision was
     /// made for it.
     pub(super) fn discards_queued_messages(self) -> bool {
         match self {
-            Self::ServerCancelled | Self::ReceiverDropped => true,
+            Self::ServerCancelled
+            | Self::ReceiverDropped
+            | Self::Revoked
+            | Self::SlowConsumer
+            | Self::HeartbeatExpired
+            | Self::HandlerExpired
+            | Self::Unauthorized
+            | Self::HandlerFailed => true,
             Self::PeerClosed
             | Self::PeerDisconnected
             | Self::ServerShutdown
@@ -65,6 +84,12 @@ impl WsCloseCause {
             Self::ServerCancelled => "server cancelled",
             Self::ReceiverDropped => "receiver dropped",
             Self::SendersDropped => "senders dropped",
+            Self::Revoked => "revoked",
+            Self::SlowConsumer => "slow consumer",
+            Self::HeartbeatExpired => "heartbeat expired",
+            Self::HandlerExpired => "handler expired",
+            Self::Unauthorized => "unauthorized",
+            Self::HandlerFailed => "handler failed",
         }
     }
 }
@@ -79,6 +104,10 @@ impl WsCloseCause {
 #[derive(Default)]
 pub(crate) struct TerminalState {
     cause: OnceLock<WsCloseCause>,
+    ended: tokio::sync::Notify,
+    stop: Option<Weak<ServerStopState>>,
+    pub(crate) policy: WsPolicy,
+    pub(crate) heartbeat: Heartbeat,
 }
 
 impl TerminalState {
@@ -90,7 +119,10 @@ impl TerminalState {
     /// value instead of its own.
     pub(crate) fn commit(&self, cause: WsCloseCause) -> WsCloseCause {
         match self.cause.set(cause) {
-            Ok(()) => cause,
+            Ok(()) => {
+                self.ended.notify_waiters();
+                cause
+            }
             Err(_) => self.committed(),
         }
     }
@@ -112,5 +144,39 @@ impl TerminalState {
     /// taken away is what [`WsCloseCause::ServerCancelled`] means.
     pub(super) fn committed(&self) -> WsCloseCause {
         self.cause().unwrap_or(WsCloseCause::ServerCancelled)
+    }
+}
+
+impl TerminalState {
+    pub(in crate::http) fn new(policy: WsPolicy, stop: Option<&Arc<ServerStopState>>) -> Self {
+        Self {
+            policy,
+            stop: stop.map(Arc::downgrade),
+            ..Self::default()
+        }
+    }
+
+    /// Application termination competes with transport and stop under the same ordering.
+    pub(super) fn terminate(&self, offered: WsCloseCause) -> bool {
+        let choose = |cause| self.cause.set(cause).is_ok() && cause == offered;
+        let won = match self.stop.as_ref().and_then(Weak::upgrade) {
+            Some(stop) => {
+                stop.read(|state| choose(super::super::ws_proxy::stopped_or(state.phase, offered)))
+            }
+            None => choose(offered),
+        };
+        self.ended.notify_waiters();
+        won
+    }
+
+    pub(crate) async fn closed(&self) -> WsCloseCause {
+        let wake = self.ended.notified();
+        match self.cause() {
+            Some(cause) => cause,
+            None => {
+                wake.await;
+                self.committed()
+            }
+        }
     }
 }

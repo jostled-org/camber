@@ -20,7 +20,7 @@ use super::trie::{
     CANONICAL_METHODS, MultipartRegistration, RouteHandler, SseFeed, SseProducer, TrieNode,
 };
 #[cfg(feature = "ws")]
-use super::websocket::WsConn;
+use super::websocket::{WsCloseCause, WsConn, WsInvocation, WsMessage, WsPolicy, WsSession};
 use super::{Request, Response};
 use crate::RuntimeError;
 use std::future::Future;
@@ -699,10 +699,69 @@ impl Router {
         F: Fn(&Request, WsConn) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), RuntimeError>> + Send + 'static,
     {
+        self.ws_with_policy(path, WsPolicy::new(), handler);
+    }
+
+    /// Register a direct WebSocket handler whose messages are limited to
+    /// `max_message_bytes` in each direction.
+    ///
+    /// Takes the same callback [`Router::ws`] does, under the same ownership,
+    /// waiting, and runtime contract. Only the byte policy differs, and only
+    /// for connections this route opens: ordinary routes and proxied
+    /// WebSockets keep their own.
+    ///
+    /// Incoming, the limit bounds one whole message, in payload bytes, however
+    /// it is fragmented. One frame carries at most the limit or 16 MiB,
+    /// whichever is smaller. A frame or message past either is refused from
+    /// its header or before the crossing fragment is retained, and the
+    /// connection ends with
+    /// [`WsCloseCause::PeerDisconnected`](crate::http::WsCloseCause::PeerDisconnected).
+    /// Control frames keep the protocol's own 125-byte bound.
+    ///
+    /// Outgoing, every [`WsSender`](crate::http::WsSender) and
+    /// [`WsConn`] send refuses a message past the limit, in UTF-8 or payload
+    /// bytes, with [`RuntimeError::WebSocketMessageTooLarge`]. The refusal
+    /// copies and queues nothing, and the connection stays open.
+    ///
+    /// The route layer imposes no minimum beyond one byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError::InvalidArgument`] when `max_message_bytes` is
+    /// zero, or so large that one message and its framing overflow a `usize`.
+    /// The route is not registered, and a route already on `path` is kept.
+    #[cfg(feature = "ws")]
+    pub fn ws_with_limit<F, Fut>(
+        &mut self,
+        path: &str,
+        max_message_bytes: usize,
+        handler: F,
+    ) -> Result<(), RuntimeError>
+    where
+        F: Fn(&Request, WsConn) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), RuntimeError>> + Send + 'static,
+    {
+        let policy = WsPolicy::new().message_limit(max_message_bytes)?;
+        self.ws_with_policy(path, policy, handler);
+        Ok(())
+    }
+
+    /// Register one direct WebSocket route under the byte policy it selected.
+    ///
+    /// All direct registrations use the same bridge, so the route itself
+    /// is stated once.
+    #[cfg(feature = "ws")]
+    fn insert_direct_ws<F, Fut>(&mut self, path: &str, handler: F, policy: WsPolicy, managed: bool)
+    where
+        F: Fn(&Request, WsConn) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), RuntimeError>> + Send + 'static,
+    {
         self.root.insert_route(
             Method::Get,
             path,
-            RouteHandler::WebSocket(super::ws_proxy::direct_ws_launcher(handler)),
+            RouteHandler::WebSocket(super::ws_proxy::direct_ws_launcher(
+                handler, policy, managed,
+            )),
         );
     }
 
@@ -1123,4 +1182,49 @@ impl ProxyRegistration {
 #[doc(hidden)]
 pub fn frozen_proxy_client_identities(router: &Router) -> Box<[usize]> {
     router.proxy_clients.identities()
+}
+
+#[cfg(feature = "ws")]
+impl Router {
+    /// Register a direct route under its own transport policy.
+    pub fn ws_with_policy<F, Fut>(&mut self, path: &str, policy: WsPolicy, handler: F)
+    where
+        F: Fn(&Request, WsConn) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), RuntimeError>> + Send + 'static,
+    {
+        self.insert_direct_ws(path, handler, policy, false);
+    }
+
+    /// Register a managed direct route. Capacity and the 16 KiB handshake
+    /// snapshot limit are checked before upgrade. Unset limits default to 1,024
+    /// sessions and 64 KiB per message. After upgrade only an
+    /// explicit `Ok(true)` allows message dispatch. To deny the HTTP upgrade
+    /// itself, use the route's middleware gate.
+    ///
+    /// Message callbacks run one at a time. Each reply capability expires on
+    /// return, cancellation or timeout. The departure callback gets no reply
+    /// capability and shares the bridge's remaining shutdown budget.
+    pub fn ws_session<A, AF, M, MF, L, LF>(
+        &mut self,
+        path: &str,
+        policy: WsPolicy,
+        authorize: A,
+        message: M,
+        leave: L,
+    ) where
+        A: Fn(WsSession) -> AF + Send + Sync + 'static,
+        AF: Future<Output = Result<bool, RuntimeError>> + Send + 'static,
+        M: Fn(WsInvocation, WsMessage) -> MF + Send + Sync + 'static,
+        MF: Future<Output = Result<(), RuntimeError>> + Send + 'static,
+        L: Fn(WsSession, WsCloseCause) -> LF + Send + Sync + 'static,
+        LF: Future<Output = ()> + Send + 'static,
+    {
+        let hooks = Arc::new((authorize, message, leave));
+        self.insert_direct_ws(
+            path,
+            move |req, conn| super::websocket::serve_session(req, conn, Arc::clone(&hooks)),
+            policy.managed(),
+            true,
+        );
+    }
 }

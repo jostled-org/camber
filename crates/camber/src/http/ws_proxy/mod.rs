@@ -26,7 +26,7 @@ mod proxy;
 
 pub use backend::{BackendWs, BackendWsConnection, backend_ws_handshake};
 pub(super) use bridge_input::WsBridgeInput;
-pub(super) use direct::{WsDirection, direct_ws_launcher, handle_ws_upgrade};
+pub(super) use direct::{WsDirection, direct_ws_launcher, handle_ws_upgrade, stopped_or};
 pub(super) use handoff::WsRefusal;
 pub(super) use handshake::{
     WsUpgrade, extract_ws_upgrade, is_ws_upgrade_head, is_ws_upgrade_request,

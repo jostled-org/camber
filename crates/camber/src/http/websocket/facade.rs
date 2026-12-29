@@ -124,7 +124,10 @@ impl WsConn {
     ///
     /// Returns [`RuntimeError::Io`] with [`std::io::ErrorKind::BrokenPipe`]
     /// once the connection has ended. Use [`Self::sender`] and
-    /// [`WsSender::send`] when the cause matters.
+    /// [`WsSender::send`] when the cause matters. On a limited route, a text
+    /// longer than the limit reports
+    /// [`RuntimeError::WebSocketMessageTooLarge`] exactly as
+    /// [`WsSender::send`] does, and the connection stays open.
     pub async fn send(&self, text: &str) -> Result<(), RuntimeError> {
         closed_as_broken_pipe(self.sender.send(text).await)
     }
@@ -133,7 +136,8 @@ impl WsConn {
     ///
     /// # Errors
     ///
-    /// The same as [`Self::send`].
+    /// The same as [`Self::send`], measured in payload bytes, as
+    /// [`WsSender::send_binary`] measures it.
     pub async fn send_binary(&self, data: &[u8]) -> Result<(), RuntimeError> {
         closed_as_broken_pipe(self.sender.send_binary(data).await)
     }

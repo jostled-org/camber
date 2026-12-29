@@ -185,7 +185,7 @@ pub async fn https_get(
     }
 }
 
-fn parse_pem(
+pub fn parse_pem(
     cert_pem: &[u8],
     key_pem: &[u8],
 ) -> (

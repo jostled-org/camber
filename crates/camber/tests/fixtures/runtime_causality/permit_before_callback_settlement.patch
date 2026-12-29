@@ -12,10 +12,11 @@
          settle_callback(
              callback,
              &mut deadline,
-@@ -212,7 +215,6 @@ where
+@@ -212,8 +215,7 @@ where
              script.as_deref(),
          ),
      );
+     drop(slot);
 -    release_permit(permit, script.as_deref());
  }
  

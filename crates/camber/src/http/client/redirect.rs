@@ -336,6 +336,7 @@ pub(super) fn redirect_location<'a>(
 /// password is refused as invalid. The admitted URL has no fragment.
 pub(super) fn redirect_destination(
     policy: &RedirectPolicy,
+    pinned: bool,
     initial: &Url,
     current: &Url,
     location: &[u8],
@@ -344,6 +345,12 @@ pub(super) fn redirect_destination(
         .ok()
         .and_then(|text| parsed_url(text, Some(current)))
         .ok_or(ClientRedirect::InvalidLocation)?;
+    if pinned && resolved.scheme() == "http" {
+        return Err(ClientRedirect::Downgrade);
+    }
+    if pinned && !same_origin(initial, &resolved) {
+        return Err(ClientRedirect::OriginChanged);
+    }
     policy.admits(initial, current, &resolved)?;
     let new_origin = !same_origin(current, &resolved);
     sendable(resolved)
@@ -369,7 +376,8 @@ pub fn client_redirect_destination(
     current: &Url,
     location: &[u8],
 ) -> Result<Url, ClientRedirect> {
-    redirect_destination(policy, initial, current, location).map(|destination| destination.url)
+    redirect_destination(policy, false, initial, current, location)
+        .map(|destination| destination.url)
 }
 
 /// What a redirect with `status` carries from a request with `method`, or the

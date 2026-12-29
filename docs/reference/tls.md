@@ -14,6 +14,16 @@ Use `load_certified_key(cert_path, key_path)` when loading from files.
 
 Both return a rustls `CertifiedKey` or `RuntimeError::Tls` on failure.
 
+## Certificate fingerprints
+
+`camber::tls::certificate_sha256(&certificate)` hashes exactly one
+`CertificateDer` into 32 bytes. It performs no validation. Use the leaf
+for [HTTP client identity](http.md#client-certificate-identity) or
+[server certificate pinning](client.md#pinning-a-server-certificate).
+On resumed sessions Rustls can report an earlier authenticated peer.
+If the server accepts raw public keys, the same wrapper can hold SPKI.
+Configure X.509 authentication when the application requires certificates.
+
 ## `CertStore`
 
 `CertStore` wraps a `CertifiedKey` behind an atomic pointer so new connections can pick up a replacement certificate without restarting the server.

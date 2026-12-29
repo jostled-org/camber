@@ -11,9 +11,9 @@
 
 #![cfg(feature = "ws")]
 use crate::common::{
-    AFTER_COMMIT, BEFORE_WRITE, FILLING_TEXT, FRAME_BUILT, HELD_TEXT, LARGE_PAYLOAD,
-    PayloadWitness, SMALL_PAYLOAD, SharedPayloadFixture, assert_async_texts_in_order,
-    assert_no_further_payload, assert_payload_bytes, closed_cause, fill_outbound_behind_the_writer,
+    AFTER_COMMIT, BEFORE_WRITE, FILLING_TEXT, FRAME_BUILT, HELD_TEXT, LARGE_PAYLOAD, SMALL_PAYLOAD,
+    SharedPayloadFixture, assert_async_texts_in_order, assert_no_further_payload,
+    assert_released_leaving_the_sibling, closed_cause, fill_outbound_behind_the_writer,
     on_ws_executors, payload_bytes, shared_payload_row, witnessed_payload,
 };
 #[cfg(not(any(feature = "jemalloc", feature = "mimalloc")))]
@@ -23,9 +23,9 @@ use crate::common::{
 #[cfg(not(any(feature = "jemalloc", feature = "mimalloc")))]
 use allocation_counter::AllocationInfo;
 use camber::RuntimeError;
+use camber::http::WsCloseCause;
 #[cfg(not(any(feature = "jemalloc", feature = "mimalloc")))]
 use camber::http::WsSender;
-use camber::http::{Bytes, WsCloseCause};
 
 /// The capacity every measured connection's outbound queue is given.
 ///
@@ -227,28 +227,6 @@ async fn assert_terminal_sends_refuse_and_release() {
         .await;
     })
     .await;
-}
-
-/// A sibling clone still exposes the exact original bytes, and the backing goes
-/// only once every legitimate handle has.
-///
-/// The two halves belong together: a refusal that quietly retained its clone
-/// would keep the backing alive past this, and a refusal that corrupted the
-/// shared storage would fail the bytes first.
-async fn assert_released_leaving_the_sibling(
-    witness: &mut PayloadWitness,
-    sibling: Bytes,
-    expected: &[u8],
-    what: &str,
-) {
-    assert_payload_bytes(
-        &sibling,
-        expected,
-        &format!("the sibling clone after {what}"),
-    );
-    witness.assert_live("the sibling clone");
-    drop(sibling);
-    witness.assert_released(what).await;
 }
 
 /// Prove the peer took the two frames the queue had already admitted, and

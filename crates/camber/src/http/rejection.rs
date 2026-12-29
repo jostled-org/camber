@@ -1165,8 +1165,29 @@ impl Rejected {
         .protecting(ALLOW_HEADER, allowed)
     }
 
-    /// The upgrade request is not a WebSocket handshake Camber can complete.
+    /// Every route slot is in use.
     #[cfg(feature = "ws")]
+    pub(super) fn ws_at_capacity() -> Self {
+        Self::decided(
+            Rejection::service_unavailable(RejectionKind::WebSocketHandshake),
+            "WebSocket route at capacity",
+        )
+    }
+
+    #[cfg(feature = "ws")]
+    pub(super) fn ws_metadata_too_large() -> Self {
+        Self::decided(
+            Rejection::raw(
+                RejectionKind::WebSocketHandshake,
+                431,
+                "WebSocket metadata too large",
+            ),
+            "session metadata exceeds 16 KiB",
+        )
+    }
+
+    #[cfg(feature = "ws")]
+    /// The handshake offer is invalid.
     pub(super) fn ws_bad_handshake() -> Self {
         Self::decided(
             Rejection::raw(

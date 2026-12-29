@@ -48,6 +48,21 @@ pub enum RuntimeError {
     #[error("websocket closed: {0}")]
     WebSocketClosed(crate::http::WsCloseCause),
 
+    /// A send on a limited direct WebSocket offered a message longer than its
+    /// route's limit.
+    ///
+    /// Carries the limit and the offered length, both in encoded bytes. The
+    /// message was refused before it was copied or queued, and the connection
+    /// stays open: a shorter message sent next is admitted as usual.
+    #[cfg(feature = "ws")]
+    #[error("websocket message of {attempted} bytes exceeds the {limit}-byte limit")]
+    WebSocketMessageTooLarge {
+        /// The route's limit.
+        limit: usize,
+        /// The offered message's length.
+        attempted: usize,
+    },
+
     /// An operation exceeded its configured timeout.
     #[error("operation timed out")]
     Timeout,

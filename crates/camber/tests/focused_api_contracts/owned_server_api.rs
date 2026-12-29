@@ -157,15 +157,21 @@ const SERVER_STOP_RESULTS: [(RuntimeError, &str); 2] = [
 ///
 /// Closed, and every member reaches an application through
 /// `RuntimeError::WebSocketClosed` — which is what the application acts on,
-/// because a channel result flattens six answers into one.
+/// because a channel result flattens distinct answers into one.
 #[cfg(feature = "ws")]
-const WEBSOCKET_CAUSES: [(WsCloseCause, &str); 6] = [
+const WEBSOCKET_CAUSES: [(WsCloseCause, &str); 12] = [
     (WsCloseCause::PeerClosed, "peer closed"),
     (WsCloseCause::PeerDisconnected, "peer disconnected"),
     (WsCloseCause::ServerShutdown, "server shutdown"),
     (WsCloseCause::ServerCancelled, "server cancelled"),
     (WsCloseCause::ReceiverDropped, "receiver dropped"),
     (WsCloseCause::SendersDropped, "senders dropped"),
+    (WsCloseCause::Revoked, "revoked"),
+    (WsCloseCause::HeartbeatExpired, "heartbeat expired"),
+    (WsCloseCause::SlowConsumer, "slow consumer"),
+    (WsCloseCause::Unauthorized, "unauthorized"),
+    (WsCloseCause::HandlerFailed, "handler failed"),
+    (WsCloseCause::HandlerExpired, "handler expired"),
 ];
 
 /// Every owner a direct lifecycle aggregate may name, in its rendering order.
@@ -409,7 +415,7 @@ fn assert_websocket_causes_are_closed_and_rendered() {
             format!("websocket closed: {word}"),
             "a typed closure no longer renders the cause it carries"
         );
-        // No wildcard: a seventh cause fails to compile here rather than
+        // No wildcard: a new cause fails to compile here rather than
         // slipping past the table above.
         match cause {
             WsCloseCause::PeerClosed
@@ -417,6 +423,12 @@ fn assert_websocket_causes_are_closed_and_rendered() {
             | WsCloseCause::ServerShutdown
             | WsCloseCause::ServerCancelled
             | WsCloseCause::ReceiverDropped
+            | WsCloseCause::Revoked
+            | WsCloseCause::HeartbeatExpired
+            | WsCloseCause::SlowConsumer
+            | WsCloseCause::HandlerExpired
+            | WsCloseCause::Unauthorized
+            | WsCloseCause::HandlerFailed
             | WsCloseCause::SendersDropped => {}
         }
     }

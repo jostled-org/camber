@@ -14,11 +14,18 @@ use crate::RuntimeError;
 /// An extension method is not one of the routed methods, so it has no
 /// method-specific registration to match and only a method-agnostic one
 /// answers it.
-pub(super) fn mock_answer(description: &Description) -> Option<ClientResponse> {
-    mock::try_intercept(
+pub(super) fn mock_answer(
+    description: &Description,
+    trust: &super::trust::Trust,
+) -> Result<Option<ClientResponse>, RuntimeError> {
+    let answer = mock::try_intercept(
         LocalMethod::from_reqwest(description.method()),
         description.url().as_str(),
-    )
+    );
+    match (answer, trust.requires_leaf()) {
+        (Some(_), true) => Err(RuntimeError::Client(ClientError::Configuration)),
+        (answer, _) => Ok(answer),
+    }
 }
 
 /// Record a mock answer's status, then return the answer under the ceiling a

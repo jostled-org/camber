@@ -55,7 +55,12 @@ pub(super) type StreamHandler = Arc<dyn Fn(&Request) -> StreamFuture + Send + Sy
 /// upgrade's `BridgeStart` gate and returns it as a `GatedBridge`, so the
 /// callback inside it keeps its own type.
 #[cfg(feature = "ws")]
-pub(super) type WsLauncher = Arc<dyn Fn(WsBridgeInput, BridgeStart) -> GatedBridge + Send + Sync>;
+#[derive(Clone)]
+pub(super) struct WsLauncher {
+    pub(super) slots: Option<Arc<tokio::sync::Semaphore>>,
+    pub(super) managed: bool,
+    pub(super) launch: Arc<dyn Fn(WsBridgeInput, BridgeStart) -> GatedBridge + Send + Sync>,
+}
 /// One streaming multipart handler, erased the way every stored handler is.
 ///
 /// Boxed inside its registration rather than shared on its own. What the route
@@ -457,7 +462,7 @@ impl TrieNode {
 
     fn insert_segments(&mut self, segments: &[Segment], registered: RegisteredHandler) {
         match segments.first() {
-            None => self.handlers.push(registered),
+            None => register(&mut self.handlers, registered),
             Some(Segment::Static(name)) => {
                 let child = self
                     .static_children
@@ -472,7 +477,7 @@ impl TrieNode {
                 child.insert_segments(&segments[1..], registered);
             }
             Some(Segment::Wildcard(_)) => {
-                self.wildcard.get_or_insert_with(Vec::new).push(registered);
+                register(self.wildcard.get_or_insert_with(Vec::new), registered);
             }
         }
     }
@@ -491,6 +496,21 @@ impl TrieNode {
             wildcard: self.wildcard.map(freeze_handlers),
             handlers: freeze_handlers(self.handlers),
         }
+    }
+}
+
+/// Store `registered` at one node, replacing an earlier handler for the same
+/// method.
+///
+/// The last registration for a method is the one that serves, so an earlier
+/// one is released here rather than held, unreachable, until the trie freezes.
+fn register(handlers: &mut MethodHandlers, registered: RegisteredHandler) {
+    match handlers
+        .iter_mut()
+        .find(|existing| existing.method == registered.method)
+    {
+        Some(existing) => *existing = registered,
+        None => handlers.push(registered),
     }
 }
 

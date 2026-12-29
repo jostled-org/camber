@@ -22,9 +22,9 @@ lookup_release() {
             draft) respond 200 "{\"tag_name\":\"$tag\",\"draft\":true}"; return ;;
             401|403|429|500) respond "$LOOKUP_FAILURE" '{"message":"fixture failure"}' ;;
         esac
-        if [ "${MISSING_RELEASE:-0}" = 1 ] && [ ! -f "${FIXTURE_STATE}.release" ]; then
-            respond 404 '{"message":"Not Found"}'
-        fi
+    fi
+    if [ "$tag" = camber-macros-v0.7.0 ] && [ "${MISSING_RELEASE:-0}" = 1 ] && [ ! -f "${FIXTURE_STATE}.release" ]; then
+        respond 404 '{"message":"Not Found"}'
     fi
     respond 200 "{\"tag_name\":\"$tag\",\"draft\":false}"
 }

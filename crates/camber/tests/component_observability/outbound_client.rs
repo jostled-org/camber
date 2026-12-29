@@ -1140,6 +1140,7 @@ fn bare_rows() {
         unstarted_calls_record_nothing().await;
         truncated_body_is_recorded().await;
         untrusted_certificate_is_recorded().await;
+        observed_leaf_is_never_logged().await;
         abandoned_operation_is_recorded().await;
         // Last, because it is the one row that holds the clock still.
         expired_operation_is_recorded().await;
@@ -2915,4 +2916,39 @@ fn streaming_completion_follows_source_release() {
         STREAMING_CHILD_BOUND,
         assert_streaming_completions_follow_release,
     );
+}
+
+async fn observed_leaf_is_never_logged() {
+    let row = "a certificate mismatch";
+    let (pem, key) = common::generate_cert_with_san("device.invalid");
+    let mut peer =
+        crate::untrusted_tls::named_tls_peer(&pem, &key, answer("200 OK", &[], b"")).await;
+    let url = secret_url(&format!("https://{}", peer.addr()), ANSWER);
+    let client = http::client().retries(3);
+    let capture = common::capture_events(COMPLETED);
+    let observed = client
+        .inspect_server_certificate(&url)
+        .await
+        .expect("TLS inspection");
+    assert_eq!(capture.len(), 0);
+    let pin = [23; 32];
+    let client = client.pin_server_certificate(pin).expect("pin");
+    let response = described(&client, "POST", &url)
+        .body(BODY_SECRET)
+        .send()
+        .await;
+    let error = safe_failure(row, response, peer.addr());
+    assert!(
+        matches!(error,RuntimeError::Client(ClientError::CertificateMismatch{presented_sha256}) if presented_sha256==observed)
+    );
+    assert_completion(row, &capture, &Completion::unanswered("POST", 1, "tls"));
+    let output = format!("{client:?} {error:?} {error} {:?}", capture.events());
+    for digest in [observed, pin] {
+        assert!(!output.contains(&format!("{digest:?}")));
+    }
+    for _ in 0..2 {
+        let event = within_watchdog(peer.recv()).await.unwrap().unwrap();
+        assert_eq!(event.reached, TlsPeerEvent::HandshakeRefused);
+    }
+    peer.finish(row, within_watchdog).await;
 }

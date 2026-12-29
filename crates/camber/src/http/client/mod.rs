@@ -25,6 +25,7 @@ mod reusable;
 mod stream;
 mod trace;
 mod transport;
+mod trust;
 
 pub use body::{
     ClientBody, ClientBodyBounds, ClientBodyDriver, ClientBodyFrame, ClientBodyObservation,

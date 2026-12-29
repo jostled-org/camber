@@ -9,10 +9,17 @@ use super::strip_quotes;
 /// Bare names without `=` are treated as names with empty values.
 /// Quoted values have surrounding double quotes stripped.
 pub(crate) fn parse_cookies(header_value: &str) -> CookiePairs {
+    cookie_pairs(header_value)
+        .map(|(name, value)| (Box::from(name), Box::from(value)))
+        .collect()
+}
+
+/// The name-value pairs of a Cookie header value, borrowed from it, under the
+/// rules [`parse_cookies`] applies.
+pub(crate) fn cookie_pairs(header_value: &str) -> impl Iterator<Item = (&str, &str)> {
     header_value
         .split(';')
         .filter_map(|pair| parse_one_cookie(pair.trim()))
-        .collect()
 }
 
 /// Strip semicolons from a cookie field to prevent attribute injection.
@@ -20,14 +27,14 @@ pub(crate) fn sanitize_cookie(field: &str) -> String {
     field.replace(';', "")
 }
 
-fn parse_one_cookie(trimmed: &str) -> Option<(Box<str>, Box<str>)> {
+fn parse_one_cookie(trimmed: &str) -> Option<(&str, &str)> {
     let (name, value) = match trimmed.split_once('=') {
         Some((n, v)) => (n.trim(), strip_quotes(v.trim())),
         None => (trimmed, ""),
     };
     match name.is_empty() {
         true => None,
-        false => Some((Box::from(name), Box::from(value))),
+        false => Some((name, value)),
     }
 }
 

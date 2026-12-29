@@ -20,7 +20,7 @@ The variants cluster into a few stable buckets:
 - transport failures: `Http`, `Tls`
 - outbound HTTP client failures: `Client(ClientError)`
 - managed integration failures: `Integration(Arc<IntegrationError>)`
-- direct WebSocket termination: `WebSocketClosed` (behind the `ws` feature)
+- direct WebSocket termination and message limits: `WebSocketClosed`, `WebSocketMessageTooLarge` (behind the `ws` feature)
 - application-supplied: `Database`
 - startup and infrastructure configuration: `Config`, `Secret`, `Dns`, `Acme`, `Schedule`
 
@@ -191,24 +191,40 @@ async fn create_user(req: &Request) -> Result<Response, RuntimeError> {
 
 ## Direct WebSocket Termination
 
-Behind the `ws` feature, `WebSocketClosed(WsCloseCause)` reports that a direct
-WebSocket operation found its connection already over. It carries the
-connection's one immutable cause — `PeerClosed`, `PeerDisconnected`,
-`ServerShutdown`, `ServerCancelled`, `ReceiverDropped`, or `SendersDropped` —
-and every sender clone and the receive owner read the same value.
+On a limited route, a text or binary send exceeding the configured byte limit
+returns `WebSocketMessageTooLarge { limit, attempted }` before copying, queueing
+or checking whether the connection has closed. A smaller message can still
+succeed on a live connection. Inbound overflow ends the connection with
+`PeerDisconnected`. Exhaustive matches on `RuntimeError` with `ws` enabled
+need a case for the new variant.
 
-It is held apart from the channel variants because the cause is what an
-application acts on, and a channel result flattens six answers into one:
+The sender reports `WebSocketClosed(cause)` and the typed receiver reports
+`WsReceive::Closed(cause)` with the same cause.
+Exhaustive matches on `WsCloseCause` must add six variants to the original
+`PeerClosed`, `PeerDisconnected`, `ServerShutdown`, `ServerCancelled`,
+`ReceiverDropped` and `SendersDropped`.
+
+| New cause | Trigger |
+|---|---|
+| `Revoked` | Explicit application revocation |
+| `SlowConsumer` | Outbound admission failed under eviction or a heartbeat could not enter the queue |
+| `HeartbeatExpired` | No matching Pong by the deadline |
+| `Unauthorized` | Session authorization denied access or returned an error |
+| `HandlerExpired` | Authorization or a message callback timed out |
+| `HandlerFailed` | A managed message callback failed or application dispatch panicked |
+
+See [session control](http.md#route-capacity-and-session-control) for the lifecycle.
 
 - `ChannelFull` means backpressure. `WsSender::try_send` and
   `try_send_binary` return it only while the connection is live and its bounded
-  outbound queue is full, so retrying is meaningful.
+  outbound queue is full. With slow-consumer eviction enabled, a full queue
+  closes the connection instead.
 - `ChannelClosed` means a send or receive found the other side gone, and carries
   no cause. It is what `camber::channel`, `select!`, and a join whose sender was
   dropped answer. A direct WebSocket half answers `WebSocketClosed` instead,
   which is the same event carrying the reason for it.
-- `WebSocketClosed` means the connection is over. Every send after that reports
-  it, including one that found the queue full.
+- `WebSocketClosed` means the connection is over. An oversized text or binary
+  send still reports the size error first.
 - `NoRuntime` and `Timeout` separate the two ways `WsReceiver::recv_timeout`
   and `WsConn::recv_timeout` answer nothing: no Tokio clock to take a deadline
   from, and a deadline that expired. A timeout does not end the connection.
@@ -290,8 +306,8 @@ Two request boundaries reach a served peer today:
 ## Outbound Client Failures
 
 A failed outbound call returns `RuntimeError::Client(ClientError)`.
-`ClientError` and its nested enums are closed. Each value is a category or a
-number. None holds a URL, a header value, a body, or transport error text, and
+`ClientError` and its nested enums are closed. None holds a URL, a header
+value, a body, or transport error text, and
 `source()` is always `None`.
 
 | `ClientError` | Meaning |
@@ -302,6 +318,7 @@ number. None holds a URL, a header value, a body, or transport error text, and
 | `Dns` | The target name did not resolve |
 | `Connect` | The connection was not established, with no more specific typed cause |
 | `Tls` | A Rustls error identifies a TLS validation or protocol failure |
+| `CertificateMismatch { presented_sha256 }` | The leaf differed from the configured pin. The 32 bytes identify the presented DER before proof of key possession. |
 | `Transport` | Any other send or response-read failure, including a truncated body |
 | `Timeout(ClientTimeout)` | `Operation`, `Attempt`, `Transport`, or `ResponseIdle` expired |
 | `Redirect(ClientRedirect)` | `InvalidLocation`, `OriginChanged`, `Downgrade`, `HopLimit`, or `UnsafeMethod` |
@@ -309,6 +326,12 @@ number. None holds a URL, a header value, a body, or transport error text, and
 | `Decode(ClientDecode)` | `Utf8` or `Json` decoding of a completed response failed |
 | `ResponseTooLarge { limit }` | The response declared or delivered more than `limit` bytes |
 | `Egress(ClientEgress)` | The destination policy refused the `Scheme` or an `Address`, or the name returned more addresses than the `ResolutionLimit` |
+
+**Migration.** Add a `CertificateMismatch` arm to exhaustive matches on
+`ClientError`. The mismatch is terminal and records the `tls` outcome.
+Pattern matching exposes the observed digest. Display and Debug omit it.
+Confirm a replacement independently before installing it. See
+[pinning a server certificate](client.md#pinning-a-server-certificate).
 
 `EgressPolicy` is the value that states which destinations a client may send
 to. `EgressPolicy::allow_destination` returns

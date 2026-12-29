@@ -1,6 +1,6 @@
 //! The closed vocabulary of outbound client failures.
 //!
-//! Every value here is a category or a number. None holds a URL, a header
+//! An observed leaf digest is accessible by pattern matching only. No value holds a URL, a header
 //! value, a body, or a third-party error, and none has a source. A caller can
 //! print one every way an error prints and learn only which boundary failed.
 
@@ -9,7 +9,7 @@
 /// Closed and exhaustively matchable: a new failure is a deliberate API
 /// change. `source` is always `None`, so a chain walk ends here and cannot
 /// reach transport text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum ClientError {
     /// The underlying client could not be constructed.
     #[error("client configuration failed")]
@@ -29,6 +29,13 @@ pub enum ClientError {
     /// A TLS validation or protocol failure ended the connection.
     #[error("tls failure")]
     Tls,
+    /// The peer presented a different certificate. This observation is
+    /// unauthenticated. Never rotate trust from this error alone.
+    #[error("server certificate mismatch")]
+    CertificateMismatch {
+        /// SHA-256 of the presented leaf DER, omitted from diagnostics.
+        presented_sha256: [u8; 32],
+    },
     /// Any other send or response-read failure, including a truncated body.
     #[error("transport failure")]
     Transport,
@@ -55,6 +62,30 @@ pub enum ClientError {
     /// destination. Nothing was sent to it.
     #[error("egress refused: {0}")]
     Egress(ClientEgress),
+}
+
+impl std::fmt::Debug for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Configuration => f.write_str("Configuration"),
+            Self::InvalidRequest(reason) => f.debug_tuple("InvalidRequest").field(reason).finish(),
+            Self::Encode => f.write_str("Encode"),
+            Self::Dns => f.write_str("Dns"),
+            Self::Connect => f.write_str("Connect"),
+            Self::Tls => f.write_str("Tls"),
+            Self::CertificateMismatch { .. } => f.write_str("CertificateMismatch"),
+            Self::Transport => f.write_str("Transport"),
+            Self::Timeout(reason) => f.debug_tuple("Timeout").field(reason).finish(),
+            Self::Redirect(reason) => f.debug_tuple("Redirect").field(reason).finish(),
+            Self::Status(status) => f.debug_tuple("Status").field(status).finish(),
+            Self::Decode(reason) => f.debug_tuple("Decode").field(reason).finish(),
+            Self::ResponseTooLarge { limit } => f
+                .debug_struct("ResponseTooLarge")
+                .field("limit", limit)
+                .finish(),
+            Self::Egress(reason) => f.debug_tuple("Egress").field(reason).finish(),
+        }
+    }
 }
 
 /// The part of a request description that was refused.

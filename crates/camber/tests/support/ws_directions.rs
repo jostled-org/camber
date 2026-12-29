@@ -34,7 +34,7 @@ use super::http::{
     BridgeHold, assert_server_joined, bounded_pause, reserve_registered, serve_router_with_policy,
 };
 use super::ws_async::{expect_async_close, lifecycle_event};
-use super::ws_callbacks::{CallbackRelease, callback_gate, park_until_released};
+use super::ws_callbacks::{CallbackPark, CallbackRelease, callback_gate, park_until_released};
 
 /// The bound every wait, join, read, and shutdown in a direction case runs
 /// under.
@@ -97,23 +97,80 @@ impl DirectionHandoff {
 /// through the callback's own lifetime: a callback that returned would drop
 /// whichever half the row had not taken, and end the connection under it.
 pub fn parking_router(path: &str) -> (Router, DirectionHandoff) {
-    let (connections_tx, connections) = tokio::sync::mpsc::channel(4);
-    let (parked, parked_rx) = callback_gate();
+    let (callback, handoff) = parking_callback();
     let mut router = Router::new();
-    router.ws(path, move |_request: &Request, connection: WsConn| {
-        let connections_tx = connections_tx.clone();
-        let parked_rx = parked_rx.clone();
+    callback.register(&mut router, path);
+    (router, handoff)
+}
+
+/// The same parking router, with both queues sized to `buffer`.
+pub fn direction_router(path: &str, buffer: usize) -> (Router, DirectionHandoff) {
+    let (router, handoff) = parking_router(path);
+    (router.ws_buffer_size(buffer), handoff)
+}
+
+/// The direct callback a parking route registers: hand the connection out,
+/// then park.
+///
+/// Cloneable, so one handoff can serve every route a row registers — on one
+/// router, on several host children, or through either registration. Each
+/// connection still arrives in the order its upgrade completed.
+#[derive(Clone)]
+pub struct ParkingCallback {
+    connections: tokio::sync::mpsc::Sender<WsConn>,
+    parked: CallbackPark,
+}
+
+impl ParkingCallback {
+    /// The callback future for one connection.
+    ///
+    /// Owns clones of both ends it needs, so it borrows neither the request nor
+    /// this value.
+    pub fn park(
+        &self,
+        connection: WsConn,
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send + use<> {
+        let connections = self.connections.clone();
+        let parked = self.parked.clone();
         async move {
-            connections_tx
+            connections
                 .send(connection)
                 .await
                 .map_err(|_| RuntimeError::ChannelClosed)?;
-            park_until_released(&parked_rx).await;
+            park_until_released(&parked).await;
             Ok(())
         }
-    });
+    }
+
+    /// Register this callback on `path` as an ordinary direct route.
+    pub fn register(&self, router: &mut Router, path: &str) {
+        let callback = self.clone();
+        router.ws(path, move |_: &Request, connection: WsConn| {
+            callback.park(connection)
+        });
+    }
+
+    /// Register this callback on `path` with a direct-route byte limit of
+    /// `limit`, which the row requires to be valid.
+    pub fn register_limited(&self, router: &mut Router, path: &str, limit: usize) {
+        let callback = self.clone();
+        router
+            .ws_with_limit(path, limit, move |_: &Request, connection: WsConn| {
+                callback.park(connection)
+            })
+            .unwrap_or_else(|error| panic!("a {limit}-byte route limit was refused: {error}"));
+    }
+}
+
+/// One parking callback, and the handoff its connections arrive on.
+pub fn parking_callback() -> (ParkingCallback, DirectionHandoff) {
+    let (connections_tx, connections) = tokio::sync::mpsc::channel(4);
+    let (parked, parked_rx) = callback_gate();
     (
-        router,
+        ParkingCallback {
+            connections: connections_tx,
+            parked: parked_rx,
+        },
         DirectionHandoff {
             connections,
             parked: Some(parked),
@@ -121,9 +178,16 @@ pub fn parking_router(path: &str) -> (Router, DirectionHandoff) {
     )
 }
 
-/// The same parking router, with both queues sized to `buffer`.
-pub fn direction_router(path: &str, buffer: usize) -> (Router, DirectionHandoff) {
-    let (router, handoff) = parking_router(path);
+/// A parking router whose one route is registered with a direct-route byte
+/// limit of `limit`, and both queues sized to `buffer`.
+pub fn limited_direction_router(
+    path: &str,
+    limit: usize,
+    buffer: usize,
+) -> (Router, DirectionHandoff) {
+    let (callback, handoff) = parking_callback();
+    let mut router = Router::new();
+    callback.register_limited(&mut router, path, limit);
     (router.ws_buffer_size(buffer), handoff)
 }
 
@@ -155,7 +219,7 @@ pub fn returning_direction_router(path: &str, buffer: usize) -> (Router, Returni
     let (parked, parked_rx) = callback_gate();
     let entered_frame = parked_frame.clone();
     let mut router = Router::new();
-    router.ws(path, move |_request: &Request, connection: WsConn| {
+    router.ws(path, move |_: &Request, connection: WsConn| {
         let halves_tx = halves_tx.clone();
         let returned_tx = returned_tx.clone();
         async move {
@@ -170,23 +234,20 @@ pub fn returning_direction_router(path: &str, buffer: usize) -> (Router, Returni
             Ok(())
         }
     });
-    router.ws(
-        PARKED_PATH,
-        move |_request: &Request, connection: WsConn| {
-            let exit = entered_frame.enter();
-            let entered_tx = entered_tx.clone();
-            let parked_rx = parked_rx.clone();
-            async move {
-                let _held = (exit, connection);
-                entered_tx
-                    .send(())
-                    .await
-                    .map_err(|_| RuntimeError::ChannelClosed)?;
-                park_until_released(&parked_rx).await;
-                Ok(())
-            }
-        },
-    );
+    router.ws(PARKED_PATH, move |_: &Request, connection: WsConn| {
+        let exit = entered_frame.enter();
+        let entered_tx = entered_tx.clone();
+        let parked_rx = parked_rx.clone();
+        async move {
+            let _held = (exit, connection);
+            entered_tx
+                .send(())
+                .await
+                .map_err(|_| RuntimeError::ChannelClosed)?;
+            park_until_released(&parked_rx).await;
+            Ok(())
+        }
+    });
     (
         router.ws_buffer_size(buffer),
         ReturningHandoff {
@@ -335,6 +396,26 @@ where
     Fut: Future<Output = ()>,
 {
     direction_row_with_shutdown(buffer, shutdown, DirectionPeer::Orderly, case).await;
+}
+
+/// [`async_direction_row`], over a route registered with a direct-route byte
+/// limit of `limit`.
+///
+/// The same listener, server, handoff, and teardown, so a limited row differs
+/// from an ordinary one only in the registration under it.
+pub async fn limited_direction_row<C, Fut>(limit: usize, buffer: usize, case: C)
+where
+    C: FnOnce(Arc<DirectionTestFixture>, tokio::net::TcpStream, WsConn) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let (router, handoff) = limited_direction_router(DIRECTION_PATH, limit, buffer);
+    run_async_row(
+        |listener| bounded_direction_server(listener, router, DIRECTION_DEADLINE),
+        handoff,
+        DirectionPeer::Orderly,
+        case,
+    )
+    .await;
 }
 
 /// Serve one bounded direct route under `shutdown` and run `case` over a
@@ -642,6 +723,12 @@ impl DirectionTestFixture {
 
     pub async fn connect_async(&self, path: &str) -> tokio::net::TcpStream {
         super::ws_callbacks::upgraded_ws_peer(self.addr, path, "the direction peer").await
+    }
+
+    /// [`Self::connect_async`], addressed to one named authority.
+    pub async fn connect_async_to(&self, host: &str, path: &str) -> tokio::net::TcpStream {
+        super::ws_callbacks::upgraded_ws_peer_to(self.addr, host, path, "the host-routed peer")
+            .await
     }
 
     /// Open one client WebSocket whose close will be a TCP reset.

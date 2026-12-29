@@ -3,7 +3,7 @@ index 76577df..15fec54 100644
 --- a/crates/camber/src/http/ws_proxy/direct.rs
 +++ b/crates/camber/src/http/ws_proxy/direct.rs
 @@ -577,7 +577,11 @@ async fn receive_owner_left(
- fn stopped_or(phase: StopPhase, offered: WsCloseCause) -> WsCloseCause {
+ pub(in crate::http) fn stopped_or(phase: StopPhase, offered: WsCloseCause) -> WsCloseCause {
      match phase {
          StopPhase::Cancelled | StopPhase::TimedOut => WsCloseCause::ServerCancelled,
 -        StopPhase::Running | StopPhase::Graceful | StopPhase::Finished => offered,

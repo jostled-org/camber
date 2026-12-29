@@ -86,7 +86,7 @@ const fn category_outcome(category: ClientError) -> Outcome {
         ClientError::InvalidRequest(_) | ClientError::Encode => Outcome::InvalidRequest,
         ClientError::Dns => Outcome::Dns,
         ClientError::Connect => Outcome::Connect,
-        ClientError::Tls => Outcome::Tls,
+        ClientError::Tls | ClientError::CertificateMismatch { .. } => Outcome::Tls,
         ClientError::Timeout(_) => Outcome::Timeout,
         ClientError::Redirect(_) => Outcome::Redirect,
         ClientError::ResponseTooLarge { .. } => Outcome::ResponseTooLarge,

@@ -110,6 +110,7 @@ fn is_transient_failure(category: ClientError) -> bool {
         | ClientError::Encode
         | ClientError::Dns
         | ClientError::Tls
+        | ClientError::CertificateMismatch { .. }
         | ClientError::Timeout(ClientTimeout::Operation | ClientTimeout::ResponseIdle)
         | ClientError::Redirect(_)
         | ClientError::Status(_)

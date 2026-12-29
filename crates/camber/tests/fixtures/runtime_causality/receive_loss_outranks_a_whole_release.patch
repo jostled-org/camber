@@ -2,7 +2,7 @@ diff --git a/crates/camber/src/http/ws_proxy/direct.rs b/crates/camber/src/http/
 index e708287..1e0048e 100644
 --- a/crates/camber/src/http/ws_proxy/direct.rs
 +++ b/crates/camber/src/http/ws_proxy/direct.rs
-@@ -423,11 +423,13 @@
+@@ -423,13 +423,15 @@
          let received = inbound.run(send_owners);
          let written = outbound.run();
          tokio::pin!(stopped, unreceived, received, written);
@@ -10,6 +10,8 @@ index e708287..1e0048e 100644
 +        // it is asked before the write side that still owes something.
          tokio::select! {
              biased;
+             cause = self.terminal.closed() => cause,
+             cause = heartbeat => cause,
 +            () = &mut unreceived => WsCloseCause::ReceiverDropped,
              cause = &mut written => cause,
              cause = &mut received => cause,
@@ -19,7 +21,7 @@ index e708287..1e0048e 100644
      }
 @@ -558,13 +560,13 @@
      owner: &Option<tokio::sync::mpsc::Sender<WsMessage>>,
-     send_owners: &tokio::sync::mpsc::WeakSender<WsMessage>,
+     send_owners: &tokio::sync::mpsc::WeakSender<WsFrameMessage>,
  ) {
 +    // Ranked: a receive owner that left answers whether or not the application
 +    // let go of the send half in the same moment, so releasing the whole

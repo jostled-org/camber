@@ -308,12 +308,20 @@ impl Response {
     /// Returns `Err(RuntimeError::InvalidArgument)` if status is outside 100-599
     /// or if serialization fails.
     pub fn json(status: u16, value: &impl Serialize) -> Result<Self, RuntimeError> {
+        Self::json_with_limit(status, value, usize::MAX)
+    }
+
+    /// Encode at most `max_bytes` of JSON before constructing the response.
+    ///
+    /// # Errors
+    /// Returns `InvalidArgument` on invalid status, oversized output or encoding failure.
+    pub fn json_with_limit<T: Serialize + ?Sized>(
+        status: u16,
+        value: &T,
+        max_bytes: usize,
+    ) -> Result<Self, RuntimeError> {
         validate_status(status)?;
-        let body = serde_json::to_vec(value).map_err(|e| {
-            RuntimeError::InvalidArgument(
-                format!("json serialization failed: {e}").into_boxed_str(),
-            )
-        })?;
+        let body = super::json_with_limit(value, max_bytes)?;
         Ok(Self {
             status,
             body: BodyStore::Raw {

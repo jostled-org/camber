@@ -5,7 +5,6 @@ use super::super::policy_value::clamped_duration;
 use super::super::transfer_budget::TransferBudget;
 use super::dns_edge::ClientDnsEdge;
 use super::egress::{EgressPolicy, egress_refused};
-use super::error::ClientError;
 use super::policy::OperationPolicy;
 use super::redirect::RedirectPolicy;
 use super::replay::RetryPolicy;
@@ -14,8 +13,8 @@ use super::response::ClientResponse;
 use super::transport::{
     BuiltClient, Dialer, Profile, TransportCache, TransportSettings, build_client,
 };
+use super::trust::{LeafMode, Trust};
 use crate::RuntimeError;
-use crate::tls::parse_pem_roots;
 use reqwest::header::HeaderValue;
 use reqwest::{Method, Url};
 use std::sync::{Arc, LazyLock};
@@ -177,7 +176,7 @@ pub fn client() -> Client {
         total_timeout: DEFAULT_TOTAL_TIMEOUT,
         egress: EgressPolicy::unrestricted(),
         dns_edge: None,
-        roots: Arc::from([]),
+        trust: Trust::Roots(Arc::from([])),
         cached: TransportCache::default(),
     }
 }
@@ -192,7 +191,7 @@ impl std::fmt::Debug for Client {
             .field("backoff", &self.backoff)
             .field("redirect", &self.redirect)
             .field("egress", &self.egress)
-            .field("added_roots", &self.roots.len())
+            .field("added_roots", &self.trust.added_roots())
             .finish()
     }
 }
@@ -205,9 +204,9 @@ impl std::fmt::Debug for Client {
 /// over the same description. Requests share this client's egress policy and
 /// its connection pools, and nothing else: one request's headers, body, and
 /// limits never reach another. Buffered calls share one pool and streamed
-/// calls another. A call that [`EgressPolicy::public_internet`] restricts
-/// uses neither. It builds a transport of its own and closes it when the call
-/// ends.
+/// calls another. A call that pins a certificate or restricts addresses
+/// with [`EgressPolicy::public_internet`] builds a transport of its own and
+/// closes it when the call ends.
 ///
 /// The four deadlines are independent boundaries, not one shared timeout:
 ///
@@ -301,11 +300,8 @@ pub struct Client {
     egress: EgressPolicy,
     /// The lookup answers a test chose, in place of the system resolver's.
     dns_edge: Option<ClientDnsEdge>,
-    /// The roots added to every transport's trust, in addition to the
-    /// platform's. Shared, so an operation's settings copy no certificate.
-    roots: Arc<[reqwest::Certificate]>,
-    /// The reusable transports, one for each terminal. Only a call whose
-    /// policy pins no address sends through one.
+    trust: Trust,
+    /// Reusable only for ordinary trust without address restrictions.
     cached: TransportCache,
 }
 
@@ -512,9 +508,8 @@ impl Client {
     /// never retried.
     ///
     /// Under [`EgressPolicy::https_only`], an HTTP target is refused before
-    /// its host is resolved. A policy that restricts only the scheme
-    /// restricts no address, and its calls keep this client's reusable
-    /// connection pool.
+    /// its host is resolved. A scheme-only policy lets calls without a
+    /// certificate pin use the reusable connection pool.
     ///
     /// Under [`EgressPolicy::public_internet`], each call resolves its host
     /// once, through the system resolver, under the call's own deadline. An
@@ -565,16 +560,37 @@ impl Client {
     /// section that is not a certificate, such as a private key, or a
     /// certificate that does not parse. The client is consumed either way.
     pub fn add_root_certificate(mut self, pem: &[u8]) -> Result<Self, RuntimeError> {
-        let configuration = || RuntimeError::Client(ClientError::Configuration);
-        let added = parse_pem_roots(pem)
-            .ok_or_else(configuration)?
-            .iter()
-            .map(|root| reqwest::Certificate::from_der(root))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| configuration())?;
-        self.roots = self.roots.iter().cloned().chain(added).collect();
+        self.trust = self.trust.add_roots(pem)?;
         self.discard_transport();
         Ok(self)
+    }
+
+    /// Require this SHA-256 digest of the exact leaf DER on each HTTPS call.
+    ///
+    /// The pin replaces issuer, hostname and date checks. The server must
+    /// still prove possession of the matching key. Confirm the digest through
+    /// a trusted channel before sending credentials. Pinned calls bypass
+    /// proxies and shared pools and cannot follow cross-origin redirects.
+    ///
+    /// # Errors
+    /// Returns `ClientError::Configuration` for added roots or a different pin.
+    pub fn pin_server_certificate(mut self, sha256: [u8; 32]) -> Result<Self, RuntimeError> {
+        self.trust = self.trust.with_leaf(LeafMode::Pin(sha256))?;
+        self.discard_transport();
+        Ok(self)
+    }
+
+    /// Observe the server's leaf DER fingerprint without sending HTTP.
+    ///
+    /// The handshake stops at the certificate. This proves neither identity
+    /// nor key possession. Confirm the observation independently before
+    /// configuring a pin. This method never changes the client's trust.
+    ///
+    /// # Errors
+    /// Requires ordinary trust without added roots, an HTTPS target allowed by
+    /// egress policy and a usable X.509 certificate. Connection deadlines apply.
+    pub async fn inspect_server_certificate(&self, url: &str) -> Result<[u8; 32], RuntimeError> {
+        super::trust::inspect(self, url).await
     }
 
     /// Describe one request with any HTTP method.
@@ -600,21 +616,21 @@ impl Client {
     /// The reusable transport of `profile`, built on first use.
     fn transport(&self, profile: Profile) -> Result<&reqwest::Client, RuntimeError> {
         cached_client(self.cached.get_or_build(profile, || {
-            build_client(&self.transport_settings(profile), None)
+            build_client(&self.transport_settings(profile, &self.trust), None)
         }))
     }
 
     /// The settings a transport of `profile` is built from.
     ///
     /// Only the buffered profile arms the quiet interval on its transport.
-    fn transport_settings(&self, profile: Profile) -> TransportSettings {
+    fn transport_settings(&self, profile: Profile, trust: &Trust) -> TransportSettings {
         TransportSettings {
             connect_timeout: self.connect_timeout,
             idle: match profile {
                 Profile::Buffered => self.response.idle(),
                 Profile::Streaming => None,
             },
-            roots: Arc::clone(&self.roots),
+            trust: trust.clone(),
         }
     }
 
@@ -627,34 +643,35 @@ impl Client {
 
     /// How one operation of `profile` admits and reaches its destinations.
     ///
-    /// The dialer borrows this client's policy. A policy that pins no address
-    /// shares the reusable transport of `profile` and its pool. Any other
+    /// Calls without address or leaf pinning share the reusable transport
+    /// of `profile` and its pool. Any other call
     /// builds a checked transport for each origin under the timer profile and
     /// TLS trust fixed here. Nothing is resolved here.
-    fn dialer(&self, profile: Profile) -> Result<Dialer<'_>, RuntimeError> {
-        match self.egress.pins_addresses() {
+    fn dialer(&self, profile: Profile, trust: &Trust) -> Result<Dialer<'_>, RuntimeError> {
+        match self.egress.pins_addresses() || trust.requires_leaf() {
             false => self
                 .transport(profile)
                 .map(|shared| Dialer::reusable(&self.egress, shared)),
             true => Ok(Dialer::pinned(
                 &self.egress,
                 self.dns_edge.clone(),
-                self.transport_settings(profile),
+                self.transport_settings(profile, trust),
             )),
         }
     }
 
     /// The dialer of one buffered operation, which borrows this client.
-    pub(super) fn operation_dialer(&self) -> Result<Dialer<'_>, RuntimeError> {
-        self.dialer(Profile::Buffered)
+    pub(super) fn operation_dialer(&self, trust: &Trust) -> Result<Dialer<'_>, RuntimeError> {
+        self.dialer(Profile::Buffered, trust)
     }
 
     /// The dialer of one streamed operation.
     ///
     /// The operation's task outlives this borrow, so the dialer holds shared
     /// handles to the policy, the reusable transport, and the trust root.
-    pub(super) fn stream_dialer(&self) -> Result<Dialer<'static>, RuntimeError> {
-        self.dialer(Profile::Streaming).map(Dialer::into_owned)
+    pub(super) fn stream_dialer(&self, trust: &Trust) -> Result<Dialer<'static>, RuntimeError> {
+        self.dialer(Profile::Streaming, trust)
+            .map(Dialer::into_owned)
     }
 
     /// Forget both built transports after a transport setting changed.
@@ -674,6 +691,7 @@ impl Client {
     /// The operation settings a request described now runs under.
     pub(super) fn operation_policy(&self) -> OperationPolicy {
         OperationPolicy {
+            trust: self.trust.clone(),
             total: self.total_timeout,
             deadline: None,
             attempt: self.response.total(),

@@ -61,10 +61,10 @@ async fn started(
 ) -> Result<ClientResponse, RuntimeError> {
     description.admit()?;
     let (_, lifetime) = first_poll(client, &description, &policy)?;
-    match mock_answer(&description) {
+    match mock_answer(&description, &policy.trust)? {
         Some(answer) => admit_recorded(answer, description.response_limit(), completion),
         None => {
-            let dialer = client.operation_dialer()?;
+            let dialer = client.operation_dialer(&policy.trust)?;
             let transport = dialer.open(description.url(), &lifetime).await?;
             description.carry_trace_context(policy.trace_context);
             collect(final_head(transport, dialer, description, policy, lifetime, completion).await?)

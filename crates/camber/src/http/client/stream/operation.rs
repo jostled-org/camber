@@ -221,11 +221,11 @@ impl Launch {
         let bounds = StreamBounds::of(&description, &policy)?;
         let (executor, lifetime) = first_poll(client, &description, &policy)?;
         let (seat, stop) = Seat::admit(&executor)?;
-        let answerer = match mock_answer(&description) {
+        let answerer = match mock_answer(&description, &policy.trust)? {
             Some(canned) => Answerer::Mock(canned),
             None => {
                 description.carry_trace_context(policy.trace_context);
-                Answerer::Network(client.stream_dialer()?)
+                Answerer::Network(client.stream_dialer(&policy.trust)?)
             }
         };
         Ok(Self {

@@ -62,6 +62,12 @@ pub struct BodyAdmissionContext<'a> {
 }
 
 impl<'a> BodyAdmissionContext<'a> {
+    /// The same transport identity as [`super::Request::peer_certificates`],
+    /// available before Camber polls a request body frame.
+    pub fn peer_certificates(&self) -> Option<&[rustls::pki_types::CertificateDer<'static>]> {
+        self.head.peer_certificates()
+    }
+
     /// Build the view one policy call is given.
     ///
     /// The declaration arrives already read, from the same single normalization

@@ -59,6 +59,11 @@ pub(super) fn first_poll(
     let executor = tokio::runtime::Handle::try_current().map_err(|_| RuntimeError::NoRuntime)?;
     runtime::check_cancel()?;
     let lifetime = Lifetime::begin(policy.total, policy.deadline)?;
+    if policy.trust.requires_leaf() && description.url().scheme() != "https" {
+        return Err(super::egress::egress_refused(
+            super::error::ClientEgress::Scheme,
+        ));
+    }
     client.admit_scheme(description.url())?;
     Ok((executor, lifetime))
 }
@@ -188,6 +193,7 @@ impl<'t> Operation<'t, '_> {
     fn hop(&self, status: u16, location: &[u8]) -> Result<Hop, ClientRedirect> {
         let destination = redirect_destination(
             &self.policy.redirect,
+            self.policy.trust.requires_leaf(),
             &self.initial,
             self.exchange.url(),
             location,

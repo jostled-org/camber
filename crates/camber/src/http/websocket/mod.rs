@@ -8,16 +8,28 @@
 
 mod deadline;
 mod facade;
+mod heartbeat;
+mod invocation;
+mod limit;
+mod managed;
 mod message;
+mod policy;
 mod receiver;
 mod sender;
+mod session;
 mod terminal;
 
 pub use facade::WsConn;
+pub use invocation::WsInvocation;
+pub(super) use managed::serve as serve_session;
 pub use message::{WsMessage, WsReceive};
+pub use policy::WsPolicy;
 pub use receiver::WsReceiver;
 pub use sender::WsSender;
+pub use session::WsSession;
 pub use terminal::WsCloseCause;
+pub use tokio_tungstenite::tungstenite::Utf8Bytes as WsText;
 
-pub(crate) use message::{from_frame, into_frame};
+pub(crate) use limit::WsMessageLimit;
+pub(crate) use message::from_frame;
 pub(crate) use terminal::TerminalState;

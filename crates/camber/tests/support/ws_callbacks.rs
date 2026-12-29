@@ -113,16 +113,37 @@ pub fn drain_ws(
 /// is the row's own subject: a row that holds the registration short of its
 /// acknowledgement reads a refusal here instead of a `101`.
 pub async fn start_ws_upgrade(addr: SocketAddr, path: &str, context: &str) -> TcpStream {
+    start_ws_upgrade_with(addr, &super::ws::ws_upgrade_request(path), context).await
+}
+
+/// [`start_ws_upgrade`] for a caller that built its own head.
+async fn start_ws_upgrade_with(addr: SocketAddr, head: &str, context: &str) -> TcpStream {
     let mut peer = lifecycle_event(context, TcpStream::connect(addr))
         .await
         .unwrap_or_else(|error| panic!("{context}: connecting the upgrade peer failed: {error}"));
-    write_ws_upgrade(&mut peer, path, context).await;
+    write_ws_upgrade(&mut peer, head, context).await;
     peer
 }
 
 /// Open a peer and take it through the handshake on `path` to its `101`.
 pub async fn upgraded_ws_peer(addr: SocketAddr, path: &str, context: &str) -> TcpStream {
     let mut peer = start_ws_upgrade(addr, path, context).await;
+    expect_switching_protocols(&mut peer, context).await;
+    peer
+}
+
+/// [`upgraded_ws_peer`], addressed to one named authority.
+///
+/// A host-routed row needs the authority in the head itself: the host router
+/// selects its child from it before any route is matched.
+pub async fn upgraded_ws_peer_to(
+    addr: SocketAddr,
+    host: &str,
+    path: &str,
+    context: &str,
+) -> TcpStream {
+    let head = super::ws::ws_upgrade_request_to(host, path);
+    let mut peer = start_ws_upgrade_with(addr, &head, context).await;
     expect_switching_protocols(&mut peer, context).await;
     peer
 }
@@ -137,16 +158,16 @@ pub async fn abortive_upgraded_ws_peer(addr: SocketAddr, path: &str, context: &s
     let mut peer = lifecycle_event(context, super::http::abortive_tcp_socket().connect(addr))
         .await
         .unwrap_or_else(|error| panic!("{context}: connecting the abortive peer failed: {error}"));
-    write_ws_upgrade(&mut peer, path, context).await;
+    write_ws_upgrade(&mut peer, &super::ws::ws_upgrade_request(path), context).await;
     expect_switching_protocols(&mut peer, context).await;
     peer
 }
 
-/// Write the upgrade request for `path`, bounded.
-async fn write_ws_upgrade(peer: &mut TcpStream, path: &str, context: &str) {
+/// Write one upgrade request head, bounded.
+async fn write_ws_upgrade(peer: &mut TcpStream, head: &str, context: &str) {
     lifecycle_event(
         context,
-        tokio::io::AsyncWriteExt::write_all(peer, super::ws::ws_upgrade_request(path).as_bytes()),
+        tokio::io::AsyncWriteExt::write_all(peer, head.as_bytes()),
     )
     .await
     .unwrap_or_else(|error| panic!("{context}: writing the handshake failed: {error}"));

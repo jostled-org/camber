@@ -44,8 +44,9 @@ let resp = client.get("https://api.example.com/data").await?;
 method consumes it and returns the changed client. There is no build step.
 
 `Client` exposes the same request methods as the free functions. Requests
-through one client share its connection pool, unless its
-[destination policy](#destination-policy) restricts addresses. Buffered calls
+through one client share its connection pool unless the
+[destination policy](#destination-policy) restricts addresses or the call
+[pins a certificate](#pinning-a-server-certificate). Buffered calls
 and streamed calls use separate pools, because their transports arm different
 timers.
 
@@ -98,8 +99,7 @@ An exception is exact. It admits its scheme, host, effective port, and address.
 It admits no subdomain, no other port, and no other address the name resolves
 to. No exception admits HTTP under `https_only()`.
 
-A policy that restricts only the scheme restricts no address. Its calls keep
-the client's reusable connection pool.
+A scheme-only policy permits ordinary calls to reuse the client's pool.
 
 **Cost.** A call under `public_internet()` builds a transport of its own and
 uses no proxy from the environment or the system. Camber closes its
@@ -149,6 +149,48 @@ local test certificate works as it is.
   trusts it. `Client` does not implement `Clone`, so no other client shares
   the change.
 
+### Pinning a server certificate
+
+For a device discovered at runtime, pass its URL to the request once.
+Supply a previously confirmed SHA-256 digest of its complete leaf certificate
+in DER form. Each request can select its own pin on a shared, unpinned client.
+
+```rust
+async fn read_device(
+    client: &camber::http::Client,
+    url: &str,
+    confirmed: [u8; 32],
+) -> Result<camber::http::ClientResponse, camber::RuntimeError> {
+    client.request("GET", url)?
+        .pin_server_certificate(confirmed)?
+        .send()
+        .await
+}
+```
+
+For one device, use `http::client().pin_server_certificate(confirmed)?` to
+apply its pin to all calls, including verb helpers. The application must
+select the right device for each URL. A pin replaces issuer, name and date
+checks. The server must still prove it holds the matching private key.
+Adding roots and pinning are mutually exclusive. Repeating the same pin is
+allowed. A different pin requires a fresh client or a new request on an
+unpinned client.
+
+For first contact, `client.inspect_server_certificate(url).await?` returns
+the presented digest. Use an ordinary client without added roots or pins.
+Inspection stops the handshake before key verification and sends no HTTP.
+Confirm the digest independently, for example against a provisioning record,
+before storing it. A replacement certificate needs a new confirmation even
+when the server reuses its key. A mismatch never changes trust.
+
+Pinned and inspection calls require HTTPS, enforce the destination policy
+and bypass proxies and shared pools. Each operation owns its transport.
+The pinned transport offers HTTP/1.1 and disables TLS session resumption.
+Buffered and streaming calls retain their usual deadlines and byte limits.
+With redirect following enabled, only the initial origin is eligible.
+Disabled redirects still return the original 3xx response. A matching HTTP
+mock cannot authenticate a peer and returns `Configuration`.
+
 ## Describing A Request
 
 `Client::request` describes one request with any method. Nothing is sent until
@@ -176,6 +218,7 @@ let answer: ProviderAnswer = response.json()?;
 | `sensitive_header(name, value)` | `Result<ClientRequest, RuntimeError>` | The same, and mark the name sensitive |
 | `body(bytes)` | `ClientRequest` | Replace the body; `Content-Type` is not set or removed |
 | `json(&value)` | `Result<ClientRequest, RuntimeError>` | Serialize once, replace the body, and set `Content-Type: application/json` |
+| `json_with_limit(&value, max_bytes)` | `Result<ClientRequest, RuntimeError>` | Stop serialization at the encoded byte limit. Oversize and encoding failures return `ClientError::Encode` before a request is sent. |
 | `response_limit(max_bytes)` | `Result<ClientRequest, RuntimeError>` | Replace this request's response maximum |
 | `deadline(instant)` | `ClientRequest` | Set an absolute `std::time::Instant` ceiling for the operation; it cannot extend `total_timeout` |
 | `redirect_policy(policy)` | `ClientRequest` | Replace this request's [redirect policy](#redirects) |
@@ -594,6 +637,7 @@ and it has no source.
 | The name did not resolve | `Dns` |
 | The connection was refused or not established | `Connect` |
 | TLS validation or protocol failure, with a Rustls cause | `Tls` |
+| The server presented a different leaf certificate | `CertificateMismatch { presented_sha256 }` |
 | The operation outlived `total_timeout` or the request's `deadline` | `Timeout(ClientTimeout::Operation)` |
 | One attempt outlived `request_timeout` | `Timeout(ClientTimeout::Attempt)` |
 | A connect timer, or the response-idle timer of a buffered call, expired | `Timeout(ClientTimeout::Transport)` |
@@ -847,7 +891,7 @@ after its upstream is released, not when its head returns.
 | `invalid-request` | `ClientError::InvalidRequest`, refused by `send` or `send_streaming` |
 | `configuration` | `ClientError::Configuration` |
 | `no-runtime` | `RuntimeError::NoRuntime` |
-| `dns`, `connect`, `tls` | The `ClientError` of the same name |
+| `dns`, `connect`, `tls` | The corresponding error category. A certificate mismatch also records `tls`. Inspection emits no HTTP completion event. |
 | `transport` | `ClientError::Transport`. Also `RuntimeError::ScopeClosed` from `send_streaming`: the runtime had closed its scope, and `attempts` is `0` |
 | `timeout` | Any `ClientError::Timeout` |
 | `redirect` | Any `ClientError::Redirect` |
