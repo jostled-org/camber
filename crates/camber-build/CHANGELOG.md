@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1](https://github.com/jostled-org/camber/compare/camber-build-v0.11.0...camber-build-v0.11.1) - 2026-12-29
+
+### Fixed
+
+- *(packaging)* include both licenses in every Camber crate
+
 ## [0.11.0](https://github.com/jostled-org/camber/compare/camber-build-v0.10.3...camber-build-v0.11.0) - 2026-10-30
 
 ### Added
