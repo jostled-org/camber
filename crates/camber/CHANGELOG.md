@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0](https://github.com/jostled-org/camber/compare/camber-v0.18.1...camber-v0.19.0) - 2026-12-29
+
+### Added
+
+- *(http)* [**breaking**] add peer identity, certificate pins and managed websockets
+
+### Fixed
+
+- *(http)* restore Rust 1.88 compatibility for the Docker build
+
+### Other
+
+- scope the WebPKI exception with pedant 0.36.0
+
 ## [0.18.1](https://github.com/jostled-org/camber/compare/camber-v0.18.0...camber-v0.18.1) - 2026-12-29
 
 ### Fixed
