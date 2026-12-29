@@ -1,12 +1,12 @@
 {
   "spec_version": "0.1.0",
-  "source_hash": "0ed2701b4b809bbd34b6cdf5bfc9ef4b17b734879f1dd7d1229de43553bf2b94",
+  "source_hash": "19431aa7a3439d53a5fb40dd3c02475b3c3ad60605df830760ab548824f4205e",
   "crate_name": "jobserver",
   "crate_version": "0.1.35",
   "analysis_tier": "syntactic",
-  "timestamp": 1784286762,
+  "timestamp": 1798579961,
   "analysis_completeness": {
-    "analyzed_files": 2,
+    "analyzed_files": 5,
     "skipped_files": 0
   },
   "rust_version": "1.85",
@@ -21,6 +21,16 @@
         },
         "evidence": "std::process::Command",
         "origin": "import"
+      },
+      {
+        "capability": "env_access",
+        "location": {
+          "file": "./src/lib.rs",
+          "line": 256,
+          "column": 25
+        },
+        "evidence": "env::var_os",
+        "origin": "code_site"
       },
       {
         "capability": "unsafe_code",
@@ -41,6 +51,746 @@
         },
         "evidence": "unsafe fn",
         "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 1,
+          "column": 1
+        },
+        "evidence": "libc::c_int",
+        "origin": "import"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 4,
+          "column": 1
+        },
+        "evidence": "std::fs::OpenOptions",
+        "origin": "import"
+      },
+      {
+        "capability": "process_exec",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 10,
+          "column": 1
+        },
+        "evidence": "std::process::Command",
+        "origin": "import"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 76,
+          "column": 12
+        },
+        "evidence": "libc::pipe2",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 76,
+          "column": 44
+        },
+        "evidence": "libc::O_CLOEXEC",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 82,
+          "column": 17
+        },
+        "evidence": "libc::pipe",
+        "origin": "code_site"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 118,
+          "column": 13
+        },
+        "evidence": "OpenOptions::new",
+        "origin": "code_site"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 186,
+          "column": 21
+        },
+        "evidence": "File::open",
+        "origin": "code_site"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 187,
+          "column": 21
+        },
+        "evidence": "OpenOptions::new",
+        "origin": "code_site"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 211,
+          "column": 19
+        },
+        "evidence": "File::from_raw_fd",
+        "origin": "code_site"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 212,
+          "column": 20
+        },
+        "evidence": "File::from_raw_fd",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 254,
+          "column": 25
+        },
+        "evidence": "libc::POLLIN",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 274,
+          "column": 24
+        },
+        "evidence": "libc::poll",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 344,
+          "column": 22
+        },
+        "evidence": "libc::ioctl",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 344,
+          "column": 57
+        },
+        "evidence": "libc::FIONREAD",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 390,
+          "column": 28
+        },
+        "evidence": "libc::SA_SIGINFO",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 391,
+          "column": 16
+        },
+        "evidence": "libc::sigaction",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 391,
+          "column": 32
+        },
+        "evidence": "libc::SIGUSR1",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 450,
+          "column": 17
+        },
+        "evidence": "libc::pthread_kill",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 450,
+          "column": 69
+        },
+        "evidence": "libc::SIGUSR1",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 471,
+          "column": 11
+        },
+        "evidence": "libc::fcntl",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 471,
+          "column": 27
+        },
+        "evidence": "libc::F_GETFD",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 483,
+          "column": 12
+        },
+        "evidence": "libc::fstat",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 494,
+          "column": 23
+        },
+        "evidence": "libc::S_IFIFO",
+        "origin": "code_site"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 509,
+          "column": 14
+        },
+        "evidence": "File::from",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 515,
+          "column": 28
+        },
+        "evidence": "libc::fcntl",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 515,
+          "column": 44
+        },
+        "evidence": "libc::F_GETFD",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 517,
+          "column": 24
+        },
+        "evidence": "libc::FD_CLOEXEC",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 519,
+          "column": 25
+        },
+        "evidence": "libc::FD_CLOEXEC",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 522,
+          "column": 17
+        },
+        "evidence": "libc::fcntl",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 522,
+          "column": 33
+        },
+        "evidence": "libc::F_SETFD",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 529,
+          "column": 32
+        },
+        "evidence": "libc::O_NONBLOCK",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 532,
+          "column": 13
+        },
+        "evidence": "libc::fcntl",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 532,
+          "column": 29
+        },
+        "evidence": "libc::F_SETFL",
+        "origin": "code_site"
+      },
+      {
+        "capability": "file_write",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 570,
+          "column": 20
+        },
+        "evidence": "tempfile::NamedTempFile::new",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 574,
+          "column": 9
+        },
+        "evidence": "nix::unistd::mkfifo",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 574,
+          "column": 41
+        },
+        "evidence": "nix::sys::stat::Mode::S_IRWXU",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 588,
+          "column": 29
+        },
+        "evidence": "nix::unistd::pipe",
+        "origin": "code_site"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 589,
+          "column": 20
+        },
+        "evidence": "File::from",
+        "origin": "code_site"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 590,
+          "column": 25
+        },
+        "evidence": "File::from",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 49,
+          "column": 22
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 71,
+          "column": 5
+        },
+        "evidence": "unsafe fn",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 90,
+          "column": 16
+        },
+        "evidence": "unsafe fn",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 134,
+          "column": 5
+        },
+        "evidence": "unsafe fn",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 209,
+          "column": 5
+        },
+        "evidence": "unsafe fn",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 250,
+          "column": 9
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 344,
+          "column": 13
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 345,
+          "column": 12
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 360,
+          "column": 9
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 387,
+          "column": 32
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 444,
+          "column": 13
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 470,
+          "column": 1
+        },
+        "evidence": "unsafe fn",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 480,
+          "column": 1
+        },
+        "evidence": "unsafe fn",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 507,
+          "column": 5
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 514,
+          "column": 5
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 531,
+          "column": 5
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/unix.rs",
+          "line": 597,
+          "column": 13
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "process_exec",
+        "location": {
+          "file": "./src/wasm.rs",
+          "line": 3,
+          "column": 1
+        },
+        "evidence": "std::process::Command",
+        "origin": "import"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/wasm.rs",
+          "line": 31,
+          "column": 16
+        },
+        "evidence": "unsafe fn",
+        "origin": "code_site"
+      },
+      {
+        "capability": "process_exec",
+        "location": {
+          "file": "./src/windows.rs",
+          "line": 4,
+          "column": 1
+        },
+        "evidence": "std::process::Command",
+        "origin": "import"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/windows.rs",
+          "line": 83,
+          "column": 13
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/windows.rs",
+          "line": 115,
+          "column": 16
+        },
+        "evidence": "unsafe fn",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/windows.rs",
+          "line": 136,
+          "column": 9
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/windows.rs",
+          "line": 147,
+          "column": 15
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/windows.rs",
+          "line": 162,
+          "column": 9
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/windows.rs",
+          "line": 180,
+          "column": 9
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/windows.rs",
+          "line": 205,
+          "column": 1
+        },
+        "evidence": "unsafe impl",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/windows.rs",
+          "line": 206,
+          "column": 1
+        },
+        "evidence": "unsafe impl",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/windows.rs",
+          "line": 210,
+          "column": 9
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/windows.rs",
+          "line": 227,
+          "column": 17
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/windows.rs",
+          "line": 241,
+          "column": 19
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/windows.rs",
+          "line": 263,
+          "column": 17
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/windows.rs",
+          "line": 40,
+          "column": 1
+        },
+        "evidence": "extern block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "ffi",
+        "location": {
+          "file": "./src/windows.rs",
+          "line": 39,
+          "column": 1
+        },
+        "evidence": "#[link]",
+        "origin": "attribute"
       }
     ]
   }

@@ -1,28 +1,17 @@
 {
   "spec_version": "0.1.0",
-  "source_hash": "e5b20da9b8a98865e6ccb671095e75c481f9244ca05c66dd4dda0f8e8103155b",
+  "source_hash": "c0b7c7a2421a4a2b0bad3cff01da40ddfbe44a5c0cc7d4c0943b169118dc0899",
   "crate_name": "ring",
   "crate_version": "0.17.14",
   "analysis_tier": "syntactic",
-  "timestamp": 1784286764,
+  "timestamp": 1798579963,
   "analysis_completeness": {
-    "analyzed_files": 153,
+    "analyzed_files": 145,
     "skipped_files": 0
   },
   "rust_version": "1.66.0",
   "profile": {
     "findings": [
-      {
-        "capability": "file_read",
-        "location": {
-          "file": "./build.rs",
-          "line": 22,
-          "column": 1
-        },
-        "evidence": "std::fs::self",
-        "origin": "import",
-        "execution_context": "build_hook"
-      },
       {
         "capability": "file_read",
         "location": {
@@ -46,14 +35,91 @@
         "execution_context": "build_hook"
       },
       {
+        "capability": "env_access",
+        "location": {
+          "file": "./build.rs",
+          "line": 39,
+          "column": 9
+        },
+        "evidence": "std::env::var_os",
+        "origin": "code_site",
+        "execution_context": "build_hook"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./build.rs",
+          "line": 313,
+          "column": 18
+        },
+        "evidence": "fs::metadata",
+        "origin": "code_site",
+        "execution_context": "build_hook"
+      },
+      {
+        "capability": "file_write",
+        "location": {
+          "file": "./build.rs",
+          "line": 373,
+          "column": 5
+        },
+        "evidence": "fs::create_dir",
+        "origin": "code_site",
+        "execution_context": "build_hook"
+      },
+      {
         "capability": "process_exec",
         "location": {
           "file": "./build.rs",
-          "line": 22,
-          "column": 1
+          "line": 622,
+          "column": 17
         },
-        "evidence": "std::process::Stdio",
-        "origin": "import",
+        "evidence": "Command::new",
+        "origin": "code_site",
+        "execution_context": "build_hook"
+      },
+      {
+        "capability": "process_exec",
+        "location": {
+          "file": "./build.rs",
+          "line": 639,
+          "column": 19
+        },
+        "evidence": "Command::new",
+        "origin": "code_site",
+        "execution_context": "build_hook"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./build.rs",
+          "line": 766,
+          "column": 22
+        },
+        "evidence": "fs::read_dir",
+        "origin": "code_site",
+        "execution_context": "build_hook"
+      },
+      {
+        "capability": "file_write",
+        "location": {
+          "file": "./build.rs",
+          "line": 817,
+          "column": 5
+        },
+        "evidence": "fs::create_dir_all",
+        "origin": "code_site",
+        "execution_context": "build_hook"
+      },
+      {
+        "capability": "file_write",
+        "location": {
+          "file": "./build.rs",
+          "line": 820,
+          "column": 20
+        },
+        "evidence": "fs::File::create",
+        "origin": "code_site",
         "execution_context": "build_hook"
       },
       {
@@ -287,36 +353,6 @@
         "origin": "code_site"
       },
       {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/aead/aes_gcm.rs",
-          "line": 86,
-          "column": 27
-        },
-        "evidence": "aes::hw::Key::new",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/aead/aes_gcm.rs",
-          "line": 136,
-          "column": 23
-        },
-        "evidence": "aes::vp::Key::new",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/aead/aes_gcm.rs",
-          "line": 164,
-          "column": 23
-        },
-        "evidence": "aes::fallback::Key::new",
-        "origin": "import"
-      },
-      {
         "capability": "unsafe_code",
         "location": {
           "file": "./src/aead/aes_gcm/aarch64.rs",
@@ -372,66 +408,6 @@
           "file": "./src/aead/aes_gcm/vaesclmulavx2.rs",
           "line": 81,
           "column": 59
-        },
-        "evidence": "unsafe block",
-        "origin": "code_site"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/aead/algorithm.rs",
-          "line": 150,
-          "column": 14
-        },
-        "evidence": "aes::AES_128_KEY_LEN",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/aead/algorithm.rs",
-          "line": 159,
-          "column": 14
-        },
-        "evidence": "aes::AES_256_KEY_LEN",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/aead/algorithm.rs",
-          "line": 172,
-          "column": 9
-        },
-        "evidence": "aes::KeyBytes::AES_128",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/aead/algorithm.rs",
-          "line": 183,
-          "column": 9
-        },
-        "evidence": "aes::KeyBytes::AES_256",
-        "origin": "import"
-      },
-      {
-        "capability": "unsafe_code",
-        "location": {
-          "file": "./src/aead/chacha/ffi.rs",
-          "line": 46,
-          "column": 12
-        },
-        "evidence": "unsafe fn",
-        "origin": "code_site"
-      },
-      {
-        "capability": "unsafe_code",
-        "location": {
-          "file": "./src/aead/chacha/ffi.rs",
-          "line": 64,
-          "column": 9
         },
         "evidence": "unsafe block",
         "origin": "code_site"
@@ -665,36 +641,6 @@
         },
         "evidence": "unsafe block",
         "origin": "code_site"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/aead/quic.rs",
-          "line": 148,
-          "column": 19
-        },
-        "evidence": "aes::Key::new",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/aead/quic.rs",
-          "line": 148,
-          "column": 33
-        },
-        "evidence": "aes::KeyBytes::AES_128",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/aead/quic.rs",
-          "line": 154,
-          "column": 33
-        },
-        "evidence": "aes::KeyBytes::AES_256",
-        "origin": "import"
       },
       {
         "capability": "unsafe_code",
@@ -955,316 +901,6 @@
         },
         "evidence": "unsafe block",
         "origin": "code_site"
-      },
-      {
-        "capability": "unsafe_code",
-        "location": {
-          "file": "./src/cpu/arm.rs",
-          "line": 131,
-          "column": 25
-        },
-        "evidence": "unsafe block",
-        "origin": "code_site"
-      },
-      {
-        "capability": "unsafe_code",
-        "location": {
-          "file": "./src/cpu/arm.rs",
-          "line": 144,
-          "column": 9
-        },
-        "evidence": "unsafe block",
-        "origin": "code_site"
-      },
-      {
-        "capability": "ffi",
-        "location": {
-          "file": "./src/cpu/arm/darwin.rs",
-          "line": 57,
-          "column": 9
-        },
-        "evidence": "libc::c_int",
-        "origin": "import"
-      },
-      {
-        "capability": "ffi",
-        "location": {
-          "file": "./src/cpu/arm/darwin.rs",
-          "line": 57,
-          "column": 9
-        },
-        "evidence": "libc::c_void",
-        "origin": "import"
-      },
-      {
-        "capability": "ffi",
-        "location": {
-          "file": "./src/cpu/arm/darwin.rs",
-          "line": 64,
-          "column": 13
-        },
-        "evidence": "libc::sysctlbyname",
-        "origin": "import"
-      },
-      {
-        "capability": "unsafe_code",
-        "location": {
-          "file": "./src/cpu/arm/darwin.rs",
-          "line": 63,
-          "column": 18
-        },
-        "evidence": "unsafe block",
-        "origin": "code_site"
-      },
-      {
-        "capability": "unsafe_code",
-        "location": {
-          "file": "./src/cpu/arm/fuchsia.rs",
-          "line": 35,
-          "column": 14
-        },
-        "evidence": "unsafe block",
-        "origin": "code_site"
-      },
-      {
-        "capability": "ffi",
-        "location": {
-          "file": "./src/cpu/arm/fuchsia.rs",
-          "line": 23,
-          "column": 5
-        },
-        "evidence": "extern block",
-        "origin": "code_site"
-      },
-      {
-        "capability": "ffi",
-        "location": {
-          "file": "./src/cpu/arm/fuchsia.rs",
-          "line": 22,
-          "column": 5
-        },
-        "evidence": "#[link]",
-        "origin": "attribute"
-      },
-      {
-        "capability": "ffi",
-        "location": {
-          "file": "./src/cpu/arm/linux.rs",
-          "line": 51,
-          "column": 5
-        },
-        "evidence": "libc::getauxval",
-        "origin": "import"
-      },
-      {
-        "capability": "ffi",
-        "location": {
-          "file": "./src/cpu/arm/linux.rs",
-          "line": 51,
-          "column": 5
-        },
-        "evidence": "libc::AT_HWCAP",
-        "origin": "import"
-      },
-      {
-        "capability": "ffi",
-        "location": {
-          "file": "./src/cpu/arm/linux.rs",
-          "line": 51,
-          "column": 5
-        },
-        "evidence": "libc::HWCAP_AES",
-        "origin": "import"
-      },
-      {
-        "capability": "ffi",
-        "location": {
-          "file": "./src/cpu/arm/linux.rs",
-          "line": 51,
-          "column": 5
-        },
-        "evidence": "libc::HWCAP_PMULL",
-        "origin": "import"
-      },
-      {
-        "capability": "ffi",
-        "location": {
-          "file": "./src/cpu/arm/linux.rs",
-          "line": 51,
-          "column": 5
-        },
-        "evidence": "libc::HWCAP_SHA2",
-        "origin": "import"
-      },
-      {
-        "capability": "ffi",
-        "location": {
-          "file": "./src/cpu/arm/linux.rs",
-          "line": 51,
-          "column": 5
-        },
-        "evidence": "libc::HWCAP_SHA512",
-        "origin": "import"
-      },
-      {
-        "capability": "ffi",
-        "location": {
-          "file": "./src/cpu/arm/linux.rs",
-          "line": 87,
-          "column": 5
-        },
-        "evidence": "libc::c_ulong",
-        "origin": "import"
-      },
-      {
-        "capability": "unsafe_code",
-        "location": {
-          "file": "./src/cpu/arm/linux.rs",
-          "line": 58,
-          "column": 16
-        },
-        "evidence": "unsafe block",
-        "origin": "code_site"
-      },
-      {
-        "capability": "unsafe_code",
-        "location": {
-          "file": "./src/cpu/arm/linux.rs",
-          "line": 97,
-          "column": 20
-        },
-        "evidence": "unsafe block",
-        "origin": "code_site"
-      },
-      {
-        "capability": "ffi",
-        "location": {
-          "file": "./src/cpu/arm/linux.rs",
-          "line": 88,
-          "column": 5
-        },
-        "evidence": "extern block",
-        "origin": "code_site"
-      },
-      {
-        "capability": "ffi",
-        "location": {
-          "file": "./src/cpu/arm/windows.rs",
-          "line": 16,
-          "column": 1
-        },
-        "evidence": "windows_sys::Win32::System::Threading::IsProcessorFeaturePresent",
-        "origin": "import"
-      },
-      {
-        "capability": "ffi",
-        "location": {
-          "file": "./src/cpu/arm/windows.rs",
-          "line": 16,
-          "column": 1
-        },
-        "evidence": "windows_sys::Win32::System::Threading::PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE",
-        "origin": "import"
-      },
-      {
-        "capability": "unsafe_code",
-        "location": {
-          "file": "./src/cpu/arm/windows.rs",
-          "line": 28,
-          "column": 18
-        },
-        "evidence": "unsafe block",
-        "origin": "code_site"
-      },
-      {
-        "capability": "unsafe_code",
-        "location": {
-          "file": "./src/cpu/intel.rs",
-          "line": 56,
-          "column": 13
-        },
-        "evidence": "unsafe block",
-        "origin": "code_site"
-      },
-      {
-        "capability": "unsafe_code",
-        "location": {
-          "file": "./src/cpu/intel.rs",
-          "line": 68,
-          "column": 9
-        },
-        "evidence": "unsafe block",
-        "origin": "code_site"
-      },
-      {
-        "capability": "unsafe_code",
-        "location": {
-          "file": "./src/cpu/intel.rs",
-          "line": 251,
-          "column": 20
-        },
-        "evidence": "unsafe block",
-        "origin": "code_site"
-      },
-      {
-        "capability": "unsafe_code",
-        "location": {
-          "file": "./src/cpu/intel.rs",
-          "line": 325,
-          "column": 24
-        },
-        "evidence": "unsafe block",
-        "origin": "code_site"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/digest.rs",
-          "line": 525,
-          "column": 61
-        },
-        "evidence": "sha2::CHAINING_WORDS",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/digest/dynstate.rs",
-          "line": 79,
-          "column": 5
-        },
-        "evidence": "sha2::block_data_order_32",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/digest/dynstate.rs",
-          "line": 80,
-          "column": 26
-        },
-        "evidence": "sha2::SHA256_BLOCK_LEN",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/digest/dynstate.rs",
-          "line": 96,
-          "column": 5
-        },
-        "evidence": "sha2::block_data_order_64",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/digest/dynstate.rs",
-          "line": 97,
-          "column": 26
-        },
-        "evidence": "sha2::SHA512_BLOCK_LEN",
-        "origin": "import"
       },
       {
         "capability": "unsafe_code",
@@ -1777,146 +1413,6 @@
         "origin": "string_literal"
       },
       {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/hkdf.rs",
-          "line": 37,
-          "column": 15
-        },
-        "evidence": "hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/hkdf.rs",
-          "line": 40,
-          "column": 47
-        },
-        "evidence": "hmac::HMAC_SHA256",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/hkdf.rs",
-          "line": 43,
-          "column": 47
-        },
-        "evidence": "hmac::HMAC_SHA384",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/hkdf.rs",
-          "line": 46,
-          "column": 47
-        },
-        "evidence": "hmac::HMAC_SHA512",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/hkdf.rs",
-          "line": 65,
-          "column": 14
-        },
-        "evidence": "hmac::Key::new",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/hkdf.rs",
-          "line": 79,
-          "column": 19
-        },
-        "evidence": "hmac::sign",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/hkdf.rs",
-          "line": 92,
-          "column": 14
-        },
-        "evidence": "hmac::Key::from",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/hkdf.rs",
-          "line": 201,
-          "column": 19
-        },
-        "evidence": "hmac::Context::with_key",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/hmac.rs",
-          "line": 429,
-          "column": 13
-        },
-        "evidence": "hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/hmac.rs",
-          "line": 430,
-          "column": 13
-        },
-        "evidence": "hmac::HMAC_SHA256",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/hmac.rs",
-          "line": 431,
-          "column": 13
-        },
-        "evidence": "hmac::HMAC_SHA384",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/hmac.rs",
-          "line": 432,
-          "column": 13
-        },
-        "evidence": "hmac::HMAC_SHA512",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/hmac.rs",
-          "line": 434,
-          "column": 23
-        },
-        "evidence": "hmac::Key::generate",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/hmac.rs",
-          "line": 435,
-          "column": 23
-        },
-        "evidence": "hmac::sign",
-        "origin": "import"
-      },
-      {
         "capability": "unsafe_code",
         "location": {
           "file": "./src/limb.rs",
@@ -2007,66 +1503,6 @@
         "origin": "code_site"
       },
       {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/pbkdf2.rs",
-          "line": 128,
-          "column": 52
-        },
-        "evidence": "hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/pbkdf2.rs",
-          "line": 131,
-          "column": 54
-        },
-        "evidence": "hmac::HMAC_SHA256",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/pbkdf2.rs",
-          "line": 134,
-          "column": 54
-        },
-        "evidence": "hmac::HMAC_SHA384",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/pbkdf2.rs",
-          "line": 137,
-          "column": 54
-        },
-        "evidence": "hmac::HMAC_SHA512",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/pbkdf2.rs",
-          "line": 196,
-          "column": 9
-        },
-        "evidence": "hmac::Key::try_new",
-        "origin": "import"
-      },
-      {
-        "capability": "crypto",
-        "location": {
-          "file": "./src/pbkdf2.rs",
-          "line": 224,
-          "column": 19
-        },
-        "evidence": "hmac::Context::with_key",
-        "origin": "import"
-      },
-      {
         "capability": "ffi",
         "location": {
           "file": "./src/polyfill/cstr.rs",
@@ -2099,6 +1535,16 @@
       {
         "capability": "unsafe_code",
         "location": {
+          "file": "./src/polyfill/once_cell/race.rs",
+          "line": 75,
+          "column": 9
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
           "file": "./src/testutil.rs",
           "line": 520,
           "column": 27
@@ -2112,6 +1558,16 @@
           "file": "./src/testutil.rs",
           "line": 525,
           "column": 13
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/testutil.rs",
+          "line": 534,
+          "column": 24
         },
         "evidence": "unsafe block",
         "origin": "code_site"

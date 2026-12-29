@@ -56,3 +56,13 @@ enabled = false
 # The panic runs in the caller's test, never in this crate.
 [overrides."**/camber-macros/src/test_failure.rs".forbid_macros]
 enabled = false
+
+[[supply-chain.missing-module]]
+crate = "rustls-webpki"
+version = "0.103.17"
+target-kind = "lib"
+target = "webpki"
+declared-in = "src/lib.rs"
+module = "test_utils"
+attempted = "src/test_utils.rs"
+reason = "The published crate omits this #[cfg(test)] helper. Camber builds the library with tests disabled."

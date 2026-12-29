@@ -1,39 +1,17 @@
 {
   "spec_version": "0.1.0",
-  "source_hash": "2ff0697ec3c9c6fe7dc096e986fc46dc9158fef606ed559fc85ac1756910c4b1",
+  "source_hash": "665846cbb3c5860d2f5db0370bc9daa1c89afb599dca714e8e39b81264b34954",
   "crate_name": "rustversion",
   "crate_version": "1.0.23",
   "analysis_tier": "syntactic",
-  "timestamp": 1784286765,
+  "timestamp": 1798579963,
   "analysis_completeness": {
-    "analyzed_files": 14,
+    "analyzed_files": 15,
     "skipped_files": 0
   },
   "rust_version": "1.31",
   "profile": {
     "findings": [
-      {
-        "capability": "file_read",
-        "location": {
-          "file": "./build/build.rs",
-          "line": 13,
-          "column": 1
-        },
-        "evidence": "std::fs",
-        "origin": "import",
-        "execution_context": "build_hook"
-      },
-      {
-        "capability": "process_exec",
-        "location": {
-          "file": "./build/build.rs",
-          "line": 16,
-          "column": 1
-        },
-        "evidence": "std::process::self",
-        "origin": "import",
-        "execution_context": "build_hook"
-      },
       {
         "capability": "process_exec",
         "location": {
@@ -43,6 +21,83 @@
         },
         "evidence": "std::process::Command",
         "origin": "import",
+        "execution_context": "build_hook"
+      },
+      {
+        "capability": "env_access",
+        "location": {
+          "file": "./build/build.rs",
+          "line": 21,
+          "column": 17
+        },
+        "evidence": "env::var_os",
+        "origin": "code_site",
+        "execution_context": "build_hook"
+      },
+      {
+        "capability": "env_access",
+        "location": {
+          "file": "./build/build.rs",
+          "line": 22,
+          "column": 25
+        },
+        "evidence": "env::var_os",
+        "origin": "code_site",
+        "execution_context": "build_hook"
+      },
+      {
+        "capability": "process_exec",
+        "location": {
+          "file": "./build/build.rs",
+          "line": 30,
+          "column": 23
+        },
+        "evidence": "Command::new",
+        "origin": "code_site",
+        "execution_context": "build_hook"
+      },
+      {
+        "capability": "process_exec",
+        "location": {
+          "file": "./build/build.rs",
+          "line": 33,
+          "column": 23
+        },
+        "evidence": "Command::new",
+        "origin": "code_site",
+        "execution_context": "build_hook"
+      },
+      {
+        "capability": "env_access",
+        "location": {
+          "file": "./build/build.rs",
+          "line": 101,
+          "column": 19
+        },
+        "evidence": "env::var_os",
+        "origin": "code_site",
+        "execution_context": "build_hook"
+      },
+      {
+        "capability": "file_write",
+        "location": {
+          "file": "./build/build.rs",
+          "line": 103,
+          "column": 5
+        },
+        "evidence": "fs::write",
+        "origin": "code_site",
+        "execution_context": "build_hook"
+      },
+      {
+        "capability": "env_access",
+        "location": {
+          "file": "./build/build.rs",
+          "line": 105,
+          "column": 16
+        },
+        "evidence": "env::var_os",
+        "origin": "code_site",
         "execution_context": "build_hook"
       },
       {
@@ -154,6 +209,26 @@
         },
         "evidence": "std::time::SystemTime",
         "origin": "import"
+      },
+      {
+        "capability": "env_access",
+        "location": {
+          "file": "./src/time.rs",
+          "line": 25,
+          "column": 29
+        },
+        "evidence": "env::var_os",
+        "origin": "code_site"
+      },
+      {
+        "capability": "system_time",
+        "location": {
+          "file": "./src/time.rs",
+          "line": 31,
+          "column": 15
+        },
+        "evidence": "SystemTime::now",
+        "origin": "code_site"
       }
     ]
   }

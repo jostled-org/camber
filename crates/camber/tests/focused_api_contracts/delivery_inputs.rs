@@ -24,7 +24,7 @@ const FIXTURE_MANIFEST: &str = "crates/demo/fixtures/probe/Cargo.toml";
 const UNRECORDED_MANIFEST: &str = "crates/extra/Cargo.toml";
 const RECORDED_INPUTS: [&str; 4] = [LOCKFILE, ROOT_MANIFEST, MEMBER_MANIFEST, FIXTURE_MANIFEST];
 const REVIEWED_DEPENDENCY: &str = "\n[dependencies]\nhttpdate = \"1\"\n";
-const WEBPKI_EXCEPTION: &str = "error: rustls-webpki: target webpki has no complete source closure: [src/lib.rs declares mod test_utils] src/lib.rs declares mod test_utils: no source exists for the declared module (attempted src/test_utils.rs)";
+const LEGACY_WEBPKI_ERROR: &str = "error: rustls-webpki: target webpki has no complete source closure: [src/lib.rs declares mod test_utils] src/lib.rs declares mod test_utils: no source exists for the declared module (attempted src/test_utils.rs)";
 
 const WORKFLOW_PHASES: [&str; 10] = [
     "hook-contract",
@@ -296,58 +296,20 @@ fn assert_unrecorded_trees_are_refused() {
     assert_committed_inputs_refused("stale record from the reviewed base", stale);
 }
 
-/// The one accepted diagnostic is admitted, and reported as the incomplete run
-/// it is rather than as a comparison that passed.
-fn assert_accepted_exception_is_reported_as_incomplete() {
-    let (accepted, calls) = verify_on_reviewed_inputs(PedantVerify {
-        output: WEBPKI_EXCEPTION,
-        status: 2,
-    });
-    assert_admitted_and_verified(&accepted, calls, "the exact accepted WebPKI diagnostic");
-    assert!(
-        accepted.output.contains(WEBPKI_EXCEPTION),
-        "accepted-exception output dropped the diagnostic:\n{}",
-        accepted.output
-    );
-    let reported = accepted.output.to_ascii_lowercase();
-    assert!(
-        reported.contains("accepted") && reported.contains("incomplete"),
-        "accepted-exception output does not identify a policy-accepted incomplete run:\n{}",
-        accepted.output
-    );
-    assert!(
-        !reported.contains("passed") && !reported.contains("succeeded"),
-        "accepted-exception output claims a completed baseline comparison:\n{}",
-        accepted.output
-    );
-}
-
-/// Every verification result beside that exact diagnostic still fails.
-fn assert_other_verification_results_fail() {
-    let changed_exception = WEBPKI_EXCEPTION.replace("src/test_utils.rs", "src/test_utils/mod.rs");
-    let appended_error =
-        format!("{WEBPKI_EXCEPTION}\nerror: serde: baseline source closure drifted");
-    let refused_verifications = [
-        ("changed WebPKI text", changed_exception.as_str(), 2),
-        ("appended error", appended_error.as_str(), 2),
-        (
-            "unrelated error",
-            "error: ring: undeclared build script capability",
-            2,
-        ),
-        (
-            "unrelated finding",
-            "finding: serde_json gained a network capability",
-            1,
-        ),
-    ];
-    for (case, output, status) in refused_verifications {
+/// Pedant owns exception matching. The hook must preserve independent findings
+/// and must never turn a failed verification into success by matching text.
+fn assert_verifier_results_are_preserved() {
+    let reviewed = "::warning::[cargo] rustls-webpki@0.103.17 — verification incomplete (attestation, accepted) — reviewed exception";
+    let mismatch = format!("::error::[cargo] serde — content changed\n{reviewed}");
+    for (case, output, status) in [
+        ("reviewed gap", reviewed, 0),
+        ("independent mismatch", mismatch.as_str(), 1),
+        ("legacy abort", LEGACY_WEBPKI_ERROR, 2),
+        ("unreviewed gap", "error: serde: missing module", 2),
+    ] {
         let (run, calls) = verify_on_reviewed_inputs(PedantVerify { output, status });
-        assert_ne!(
-            run.status, 0,
-            "supply-chain verification failure was admitted ({case}):\n{}",
-            run.output
-        );
+        assert_eq!(run.status, status, "{case}: {}", run.output);
+        assert!(run.output.contains(output), "{case}: {}", run.output);
         assert_eq!(
             calls, 1,
             "verification did not run on admitted inputs ({case})"
@@ -375,8 +337,7 @@ fn assert_missing_verifier_is_infrastructure() {
 fn reviewed_dependency_inputs_accept_only_the_recorded_tree() {
     assert_recorded_trees_are_admitted();
     assert_unrecorded_trees_are_refused();
-    assert_accepted_exception_is_reported_as_incomplete();
-    assert_other_verification_results_fail();
+    assert_verifier_results_are_preserved();
     assert_missing_verifier_is_infrastructure();
 }
 

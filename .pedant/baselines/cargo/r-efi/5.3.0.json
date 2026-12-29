@@ -1,12 +1,12 @@
 {
   "spec_version": "0.1.0",
-  "source_hash": "008e25c343265592b93ab98fc6bcdc72d8338bfa96f8aea788a0696c5ef92f28",
+  "source_hash": "7d73841cd493d1f25e61f59a6fab48c738a6c52b7e95ee74fca7c76f7d02e923",
   "crate_name": "r-efi",
   "crate_version": "5.3.0",
   "analysis_tier": "syntactic",
-  "timestamp": 1784286764,
+  "timestamp": 1798579963,
   "analysis_completeness": {
-    "analyzed_files": 54,
+    "analyzed_files": 55,
     "skipped_files": 0
   },
   "rust_version": "1.68",

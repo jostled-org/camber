@@ -3,7 +3,6 @@
 set -euo pipefail
 
 readonly DEPENDENCY_INPUT_RECORD='.github/supply-chain-inputs.sha256'
-readonly RUSTLS_WEBPKI_EXCEPTION='error: rustls-webpki: target webpki has no complete source closure: [src/lib.rs declares mod test_utils] src/lib.rs declares mod test_utils: no source exists for the declared module (attempted src/test_utils.rs)'
 # The lockfile and every tracked Cargo manifest, fixtures included.
 DEPENDENCY_INPUT_PATHSPECS=(Cargo.lock Cargo.toml ':(glob)**/Cargo.toml')
 
@@ -73,18 +72,11 @@ report_reviewed_input_changes() {
     esac
 }
 
-accept_reviewed_exception() {
-    [ "$1" = "${RUSTLS_WEBPKI_EXCEPTION}" ] || return 2
-    printf 'NOTICE: policy accepted an incomplete supply-chain verification run: the reviewed rustls-webpki source-closure exception stopped Pedant before baseline comparison\n'
-}
-
+# Pedant applies the package-specific exceptions in .pedant.toml.
 verify_supply_chain() {
-    local output status=0
-    output=$(pedant supply-chain verify 2>&1) || status=$?
-    printf '%s\n' "${output}"
+    local status=0
+    pedant supply-chain verify || status=$?
     case "${status}" in
-        0) return 0 ;;
-        2) accept_reviewed_exception "${output}" ;;
         126|127) return 75 ;;
         *) return "${status}" ;;
     esac

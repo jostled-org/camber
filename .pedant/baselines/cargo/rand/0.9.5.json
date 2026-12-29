@@ -1,12 +1,12 @@
 {
   "spec_version": "0.1.0",
-  "source_hash": "9e65bf9d4149df6c46ab6e61eb75de68e2a724d3e68b149dbcb7b3da94b1efdb",
+  "source_hash": "472c30f1b589c858e5c11052445ddd1f985c687285b52c7a286e7db58c51470b",
   "crate_name": "rand",
   "crate_version": "0.9.5",
   "analysis_tier": "syntactic",
-  "timestamp": 1784286764,
+  "timestamp": 1798579963,
   "analysis_completeness": {
-    "analyzed_files": 27,
+    "analyzed_files": 31,
     "skipped_files": 0
   },
   "rust_version": "1.63",
@@ -77,6 +77,16 @@
         "location": {
           "file": "./src/distr/slice.rs",
           "line": 99,
+          "column": 9
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/distr/uniform_other.rs",
+          "line": 104,
           "column": 9
         },
         "evidence": "unsafe block",

@@ -1,12 +1,12 @@
 {
   "spec_version": "0.1.0",
-  "source_hash": "d3de9749dac47c4a29f13fd9d0298e1090b600fa32d46c9559ee31fe5e932ced",
+  "source_hash": "e91fde2146481ee6b2c2b320e44fab84e3ce51b59bb585777ab8c9a02f6fc552",
   "crate_name": "chrono",
   "crate_version": "0.4.45",
   "analysis_tier": "syntactic",
-  "timestamp": 1784286761,
+  "timestamp": 1798579961,
   "analysis_completeness": {
-    "analyzed_files": 39,
+    "analyzed_files": 41,
     "skipped_files": 0
   },
   "rust_version": "1.62.0",
@@ -41,6 +41,76 @@
         },
         "evidence": "std::time::SystemTime",
         "origin": "import"
+      },
+      {
+        "capability": "system_time",
+        "location": {
+          "file": "./src/datetime/tests.rs",
+          "line": 1422,
+          "column": 16
+        },
+        "evidence": "SystemTime::from",
+        "origin": "code_site"
+      },
+      {
+        "capability": "system_time",
+        "location": {
+          "file": "./src/datetime/tests.rs",
+          "line": 1424,
+          "column": 9
+        },
+        "evidence": "SystemTime::from",
+        "origin": "code_site"
+      },
+      {
+        "capability": "system_time",
+        "location": {
+          "file": "./src/datetime/tests.rs",
+          "line": 1436,
+          "column": 9
+        },
+        "evidence": "SystemTime::from",
+        "origin": "code_site"
+      },
+      {
+        "capability": "system_time",
+        "location": {
+          "file": "./src/datetime/tests.rs",
+          "line": 1451,
+          "column": 20
+        },
+        "evidence": "SystemTime::from",
+        "origin": "code_site"
+      },
+      {
+        "capability": "system_time",
+        "location": {
+          "file": "./src/datetime/tests.rs",
+          "line": 1454,
+          "column": 9
+        },
+        "evidence": "SystemTime::from",
+        "origin": "code_site"
+      },
+      {
+        "capability": "system_time",
+        "location": {
+          "file": "./src/datetime/tests.rs",
+          "line": 1458,
+          "column": 9
+        },
+        "evidence": "SystemTime::from",
+        "origin": "code_site"
+      },
+      {
+        "capability": "network",
+        "location": {
+          "file": "./src/format/formatting.rs",
+          "line": 739,
+          "column": 13
+        },
+        "evidence": "23:59:60",
+        "origin": "string_literal"
       },
       {
         "capability": "network",
@@ -83,6 +153,96 @@
         "origin": "string_literal"
       },
       {
+        "capability": "network",
+        "location": {
+          "file": "./src/format/strftime.rs",
+          "line": 966,
+          "column": 49
+        },
+        "evidence": "00:34:60",
+        "origin": "string_literal"
+      },
+      {
+        "capability": "network",
+        "location": {
+          "file": "./src/format/strftime.rs",
+          "line": 967,
+          "column": 49
+        },
+        "evidence": "00:34:60",
+        "origin": "string_literal"
+      },
+      {
+        "capability": "network",
+        "location": {
+          "file": "./src/format/strftime.rs",
+          "line": 1042,
+          "column": 74
+        },
+        "evidence": "00:34:60",
+        "origin": "string_literal"
+      },
+      {
+        "capability": "network",
+        "location": {
+          "file": "./src/format/strftime.rs",
+          "line": 1043,
+          "column": 74
+        },
+        "evidence": "00:34:60",
+        "origin": "string_literal"
+      },
+      {
+        "capability": "network",
+        "location": {
+          "file": "./src/format/strftime.rs",
+          "line": 1044,
+          "column": 74
+        },
+        "evidence": "00:34:60",
+        "origin": "string_literal"
+      },
+      {
+        "capability": "network",
+        "location": {
+          "file": "./src/format/strftime.rs",
+          "line": 1155,
+          "column": 75
+        },
+        "evidence": "06:54:32",
+        "origin": "string_literal"
+      },
+      {
+        "capability": "network",
+        "location": {
+          "file": "./src/format/strftime.rs",
+          "line": 1156,
+          "column": 75
+        },
+        "evidence": "18:54:32",
+        "origin": "string_literal"
+      },
+      {
+        "capability": "network",
+        "location": {
+          "file": "./src/format/strftime.rs",
+          "line": 1159,
+          "column": 75
+        },
+        "evidence": "06:54:32",
+        "origin": "string_literal"
+      },
+      {
+        "capability": "network",
+        "location": {
+          "file": "./src/format/strftime.rs",
+          "line": 1160,
+          "column": 75
+        },
+        "evidence": "18:54:32",
+        "origin": "string_literal"
+      },
+      {
         "capability": "unsafe_code",
         "location": {
           "file": "./src/naive/date/mod.rs",
@@ -91,6 +251,26 @@
         },
         "evidence": "unsafe block",
         "origin": "code_site"
+      },
+      {
+        "capability": "network",
+        "location": {
+          "file": "./src/naive/datetime/tests.rs",
+          "line": 204,
+          "column": 43
+        },
+        "evidence": "12:34:56",
+        "origin": "string_literal"
+      },
+      {
+        "capability": "network",
+        "location": {
+          "file": "./src/naive/time/tests.rs",
+          "line": 223,
+          "column": 9
+        },
+        "evidence": "23:59:60",
+        "origin": "string_literal"
       },
       {
         "capability": "network",
@@ -163,14 +343,34 @@
         "origin": "string_literal"
       },
       {
+        "capability": "network",
+        "location": {
+          "file": "./src/offset/local/mod.rs",
+          "line": 346,
+          "column": 28
+        },
+        "evidence": "15:02:60",
+        "origin": "string_literal"
+      },
+      {
+        "capability": "network",
+        "location": {
+          "file": "./src/offset/local/mod.rs",
+          "line": 346,
+          "column": 53
+        },
+        "evidence": "15:03:00",
+        "origin": "string_literal"
+      },
+      {
         "capability": "file_read",
         "location": {
           "file": "./src/offset/local/tz_data.rs",
-          "line": 4,
-          "column": 1
+          "line": 14,
+          "column": 20
         },
-        "evidence": "std::fs::File",
-        "origin": "import"
+        "evidence": "File::open",
+        "origin": "code_site"
       },
       {
         "capability": "env_access",
@@ -180,7 +380,17 @@
           "column": 32
         },
         "evidence": "std::env::var",
-        "origin": "import"
+        "origin": "code_site"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./src/offset/local/tz_data.rs",
+          "line": 37,
+          "column": 31
+        },
+        "evidence": "File::open",
+        "origin": "code_site"
       },
       {
         "capability": "unsafe_code",
@@ -196,21 +406,41 @@
         "capability": "file_read",
         "location": {
           "file": "./src/offset/local/tz_info/timezone.rs",
-          "line": 3,
-          "column": 1
+          "line": 44,
+          "column": 40
         },
-        "evidence": "std::fs::self",
-        "origin": "import"
+        "evidence": "fs::read",
+        "origin": "code_site"
       },
       {
         "capability": "file_read",
         "location": {
           "file": "./src/offset/local/tz_info/timezone.rs",
-          "line": 3,
-          "column": 1
+          "line": 612,
+          "column": 15
         },
-        "evidence": "std::fs::File",
-        "origin": "import"
+        "evidence": "File::open",
+        "origin": "code_site"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./src/offset/local/tz_info/timezone.rs",
+          "line": 618,
+          "column": 23
+        },
+        "evidence": "File::open",
+        "origin": "code_site"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./src/offset/local/tz_info/timezone.rs",
+          "line": 622,
+          "column": 31
+        },
+        "evidence": "File::open",
+        "origin": "code_site"
       },
       {
         "capability": "env_access",
@@ -220,7 +450,7 @@
           "column": 29
         },
         "evidence": "std::env::var",
-        "origin": "import"
+        "origin": "code_site"
       },
       {
         "capability": "unsafe_code",
@@ -230,6 +460,96 @@
           "column": 9
         },
         "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "system_time",
+        "location": {
+          "file": "./src/offset/local/unix.rs",
+          "line": 11,
+          "column": 1
+        },
+        "evidence": "std::time::SystemTime",
+        "origin": "import"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./src/offset/local/unix.rs",
+          "line": 51,
+          "column": 27
+        },
+        "evidence": "fs::symlink_metadata",
+        "origin": "code_site"
+      },
+      {
+        "capability": "system_time",
+        "location": {
+          "file": "./src/offset/local/unix.rs",
+          "line": 56,
+          "column": 63
+        },
+        "evidence": "SystemTime::now",
+        "origin": "code_site"
+      },
+      {
+        "capability": "system_time",
+        "location": {
+          "file": "./src/offset/local/unix.rs",
+          "line": 61,
+          "column": 48
+        },
+        "evidence": "SystemTime::now",
+        "origin": "code_site"
+      },
+      {
+        "capability": "file_read",
+        "location": {
+          "file": "./src/offset/local/unix.rs",
+          "line": 83,
+          "column": 17
+        },
+        "evidence": "fs::read",
+        "origin": "code_site"
+      },
+      {
+        "capability": "env_access",
+        "location": {
+          "file": "./src/offset/local/unix.rs",
+          "line": 92,
+          "column": 22
+        },
+        "evidence": "env::var",
+        "origin": "code_site"
+      },
+      {
+        "capability": "system_time",
+        "location": {
+          "file": "./src/offset/local/unix.rs",
+          "line": 95,
+          "column": 27
+        },
+        "evidence": "SystemTime::now",
+        "origin": "code_site"
+      },
+      {
+        "capability": "system_time",
+        "location": {
+          "file": "./src/offset/local/unix.rs",
+          "line": 108,
+          "column": 19
+        },
+        "evidence": "SystemTime::now",
+        "origin": "code_site"
+      },
+      {
+        "capability": "env_access",
+        "location": {
+          "file": "./src/offset/local/unix.rs",
+          "line": 118,
+          "column": 30
+        },
+        "evidence": "env::var",
         "origin": "code_site"
       },
       {
@@ -248,6 +568,56 @@
           "file": "./src/offset/local/win_bindings.rs",
           "line": 57,
           "column": 9
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/offset/local/windows.rs",
+          "line": 136,
+          "column": 23
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/offset/local/windows.rs",
+          "line": 263,
+          "column": 13
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/offset/local/windows.rs",
+          "line": 266,
+          "column": 13
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/offset/local/windows.rs",
+          "line": 272,
+          "column": 13
+        },
+        "evidence": "unsafe block",
+        "origin": "code_site"
+      },
+      {
+        "capability": "unsafe_code",
+        "location": {
+          "file": "./src/offset/local/windows.rs",
+          "line": 277,
+          "column": 28
         },
         "evidence": "unsafe block",
         "origin": "code_site"
