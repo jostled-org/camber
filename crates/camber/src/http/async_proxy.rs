@@ -835,9 +835,14 @@ pub(super) enum UploadDisposition {
 /// the read is: time spent waiting for the downstream peer to take a frame is
 /// backpressure, not an upstream that went quiet, and charging it here would end
 /// healthy transfers whose reader is simply slower than their producer.
+///
+/// The task holds `answer` until it exits, for whatever reason. Its drop tells a
+/// stopped upload that nothing more will be read from this answer, so the upload
+/// can abort its upstream request without failing the body read here.
 fn spawn_response_streamer(
     resp: reqwest::Response,
     idle: std::time::Duration,
+    answer: AnswerHold,
 ) -> tokio::sync::mpsc::Receiver<Result<bytes::Bytes, super::body::BodyError>> {
     let (tx, rx) = tokio::sync::mpsc::channel(super::DEFAULT_CHANNEL_BUFFER);
     tokio::spawn(async move {
@@ -853,6 +858,7 @@ fn spawn_response_streamer(
                 break;
             }
         }
+        drop(answer);
     });
     rx
 }
@@ -904,21 +910,25 @@ async fn forward_stream_result(
 /// answer's body streamer exists: a case that has to make an upstream answer
 /// and an upload's own verdict ready in the same turn needs the head held at
 /// the moment it became ready, not after this call has already returned it.
+///
+/// `answer` is held until the answer's body streamer exits. A forward that fails
+/// or is dropped before then drops it here.
 async fn stream_upstream(
     builder: reqwest::RequestBuilder,
     upstream: &ProxyUpstream,
     observer: Option<&Arc<LifecycleScript>>,
+    answer: AnswerHold,
 ) -> Result<StreamingProxyResponse, ProxyFailure> {
-    let answer = send_upstream(builder, upstream).await?;
+    let response = send_upstream(builder, upstream).await?;
     LifecycleScript::pause_at_response_commit(
         observer.map(Arc::as_ref),
         ResponseCommitmentEdge::UpstreamHeadReady,
     )
     .await;
     Ok(StreamingProxyResponse {
-        status: answer.status,
-        headers: answer.headers,
-        rx: spawn_response_streamer(answer.response, upstream.upstream_idle()),
+        status: response.status,
+        headers: response.headers,
+        rx: spawn_response_streamer(response.response, upstream.upstream_idle(), answer),
         upload: UploadDisposition::Drained,
     })
 }
@@ -943,11 +953,11 @@ pub(super) async fn forward_incoming_streaming(
     commitment: &OperationCommitment,
     observer: Option<&Arc<LifecycleScript>>,
 ) -> Result<StreamingProxyResponse, UploadFailure> {
-    let (body, coordinator) = bounded_upload(incoming, admitted, upload, observer);
+    let (body, coordinator, answer) = bounded_upload(incoming, admitted, upload, observer);
     let builder = build_upstream_request_streaming(&parts, body, target)?;
     settle_upload(
         coordinator,
-        stream_upstream(builder, target.upstream, observer),
+        stream_upstream(builder, target.upstream, observer, answer),
         commitment,
     )
     .await
@@ -994,6 +1004,39 @@ type UploadItem = Result<bytes::Bytes, std::io::Error>;
 /// one.
 fn upload_aborted() -> std::io::Error {
     std::io::Error::other("the request body was refused before it finished arriving")
+}
+
+/// Held for as long as one request's upstream answer may still be read.
+///
+/// A stopped upload waits for this to drop before it aborts its upstream
+/// request. hyper fails a response body whose request body failed, so an abort
+/// sent while the answer is still arriving would cut off the answer the head
+/// committed.
+type AnswerHold = oneshot::Sender<()>;
+
+/// How a bounded upload ends the request it was forwarding upstream.
+enum UpstreamEnding {
+    /// The payload arrived whole, so the request finishes.
+    Finished,
+    /// The request is aborted at once.
+    Aborted,
+    /// The request is aborted once its answer has been read.
+    AbortedAfterAnswer,
+}
+
+impl UpstreamEnding {
+    /// The ending one upload's own end requires.
+    ///
+    /// Only a drained upload finishes its request. A refused or stopped one
+    /// leaves payload the peer still owed, and an upstream that read a finished
+    /// request would take the truncated payload for the whole one.
+    const fn of(end: &UploadEnd) -> Self {
+        match end {
+            UploadEnd::Drained => Self::Finished,
+            UploadEnd::Refused(..) => Self::Aborted,
+            UploadEnd::Stopped => Self::AbortedAfterAnswer,
+        }
+    }
 }
 
 /// How one bounded upload ended.
@@ -1043,6 +1086,8 @@ struct BoundedUpload {
     refusal: Option<oneshot::Sender<UploadRefusal>>,
     /// The acknowledgement this upload owes once it has stopped polling.
     finished: Option<oneshot::Sender<UploadDisposition>>,
+    /// Closes when nothing more will be read from this request's answer.
+    answer: oneshot::Receiver<()>,
     observer: Option<Arc<LifecycleScript>>,
 }
 
@@ -1059,18 +1104,21 @@ struct UploadSignals {
     finished: oneshot::Sender<UploadDisposition>,
 }
 
-/// Split one admitted incoming body into the upload and its coordinator.
+/// Split one admitted incoming body into the upload, its coordinator, and the
+/// hold its upstream answer keeps.
 fn bounded_upload(
     incoming: hyper::body::Incoming,
     admitted: BodyGrant,
     upload: TransferOwner,
     observer: Option<&Arc<LifecycleScript>>,
-) -> (reqwest::Body, UploadCoordinator) {
+) -> (reqwest::Body, UploadCoordinator, AnswerHold) {
     let (signals, coordinator) = upload_coordination(observer);
-    match hyper::body::Body::is_end_stream(&incoming) {
-        true => (drained_upload(admitted.permit, signals), coordinator),
-        false => live_upload(incoming, admitted, upload, signals, coordinator, observer),
-    }
+    let (hold, answer) = oneshot::channel();
+    let body = match hyper::body::Body::is_end_stream(&incoming) {
+        true => drained_upload(admitted.permit, signals),
+        false => live_upload(incoming, admitted, upload, signals, answer, observer),
+    };
+    (body, coordinator, hold)
 }
 
 /// Build the reporting channel pair shared by live and already-ended uploads.
@@ -1106,24 +1154,22 @@ fn live_upload(
     admitted: BodyGrant,
     upload: TransferOwner,
     signals: UploadSignals,
-    coordinator: UploadCoordinator,
+    answer: oneshot::Receiver<()>,
     observer: Option<&Arc<LifecycleScript>>,
-) -> (reqwest::Body, UploadCoordinator) {
+) -> reqwest::Body {
     let upload = BoundedUpload {
         budget: BodyBudget::new(&admitted),
         transfer: upload.deadlines_only().over(IncomingSource::new(incoming)),
         permit: admitted.permit,
         refusal: Some(signals.refusal),
         finished: Some(signals.finished),
+        answer,
         observer: observer.map(Arc::clone),
     };
-    (
-        reqwest::Body::wrap_stream(futures_util::stream::unfold(
-            upload,
-            BoundedUpload::next_data,
-        )),
-        coordinator,
-    )
+    reqwest::Body::wrap_stream(futures_util::stream::unfold(
+        upload,
+        BoundedUpload::next_data,
+    ))
 }
 
 impl BoundedUpload {
@@ -1143,7 +1189,7 @@ impl BoundedUpload {
     async fn forward_next(mut self) -> Option<(UploadItem, Self)> {
         match self.step().await {
             UploadStep::Forward(data) => Some((Ok(data), self)),
-            UploadStep::End(end) => self.ended(end),
+            UploadStep::End(end) => self.ended(end).await,
         }
     }
 
@@ -1207,16 +1253,28 @@ impl BoundedUpload {
 
     /// Report how this upload ended, and tell its consumer what to do next.
     ///
-    /// A refusal leaves as a stream error rather than as an end of body: an
-    /// upstream given a clean end would take a truncated request for a complete
-    /// one, which is the request Camber refused to forward.
-    fn ended(mut self, end: UploadEnd) -> Option<(UploadItem, Self)> {
-        let aborted = matches!(end, UploadEnd::Refused(..));
+    /// Only a drained upload ends its body cleanly. A refusal or a stop leaves
+    /// as a stream error: an upstream given a clean end would take a truncated
+    /// request for a complete one. A stop reports first, so the coordinator's
+    /// quiescence is not held, and aborts only once its answer has been read.
+    async fn ended(mut self, end: UploadEnd) -> Option<(UploadItem, Self)> {
+        let ending = UpstreamEnding::of(&end);
         self.report(end);
-        match aborted {
-            true => Some((Err(upload_aborted()), self)),
-            false => None,
+        match ending {
+            UpstreamEnding::Finished => None,
+            UpstreamEnding::Aborted => Some((Err(upload_aborted()), self)),
+            UpstreamEnding::AbortedAfterAnswer => {
+                self.answer_read().await;
+                Some((Err(upload_aborted()), self))
+            }
         }
+    }
+
+    /// Wait until nothing more will be read from this request's answer.
+    ///
+    /// The hold closes without a value: its drop is the whole signal.
+    async fn answer_read(&mut self) {
+        (&mut self.answer).await.unwrap_or_default();
     }
 
     /// End this upload once: release the permit, then answer the coordinator.

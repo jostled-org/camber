@@ -216,6 +216,70 @@ fn upstream_head_winner_quiesces_upload_before_downstream_commit() {
         .unwrap();
 }
 
+// ── A stopped upload never reaches its upstream as a finished request ─
+
+/// The framing that tells an upstream a chunked request has finished.
+///
+/// Matched with the line break before it: a request head can end in a port
+/// whose last digit is `0`, and only a terminator starts its own line.
+const CHUNKED_END: &[u8] = b"\r\n0\r\n\r\n";
+
+/// The size of an answer still arriving when the upload stops.
+///
+/// The upload stops as the head commits, before the peer has read anything, so
+/// an abort sent then would leave the peer only what the proxy had already read
+/// from the upstream. This size is far above the socket and channel buffers
+/// that could hold the rest, and below the reader's own body maximum.
+const IN_FLIGHT_ANSWER: usize = 8 << 20;
+
+/// A stopped upload ends its upstream request as aborted, after the answer.
+///
+/// The peer still owes payload when the upstream's head wins, so what reached
+/// the upstream is a truncated request. Ending it with the chunked terminator
+/// would present it as complete, and would leave a connection the client may
+/// reuse for the next request. Aborting it before the answer has been read
+/// would fail the answer the head committed. So the upstream sees its
+/// connection end without the terminator, and the peer still reads the whole
+/// answer, which is still arriving when the upload stops.
+#[test]
+fn stopped_upload_aborts_its_upstream_request_after_the_answer() {
+    common::test_runtime()
+        .shutdown_timeout(Duration::from_secs(5))
+        .run(|| {
+            let in_flight = "a".repeat(IN_FLIGHT_ANSWER);
+            let upstream = raw_upstream(200, &in_flight, UpstreamAnswers::OnHead);
+            let probes = Probes::new();
+            let server = streaming_proxy(&upstream.backend(), CEILING, &probes);
+
+            let mut peer = wire::connect(server.addr()).expect("the paced peer connected");
+            open_upload(&mut peer, wire::DEFAULT_HOST);
+            wire::write_chunk(&mut peer, UNDER).expect("the first frame reached the proxy");
+
+            let answered = wire::read_http_response_bounded(&mut peer)
+                .expect("the whole answer reached the peer: no abort cut it off");
+            assert_eq!(answered.status, 200, "the upstream's head won the answer");
+            assert_eq!(
+                answered.body.len(),
+                IN_FLIGHT_ANSWER,
+                "aborting the stopped upload left the committed answer whole"
+            );
+
+            let ended = wire::poll_until(SETTLE_BOUND, || upstream.dropped() == 1);
+            assert!(
+                ended,
+                "the upstream request ended at the transport: {} connection(s) ended there",
+                upstream.dropped()
+            );
+            assert!(
+                !upstream.forwarded(CHUNKED_END),
+                "a stopped upload never tells its upstream the request finished"
+            );
+
+            runtime::request_shutdown();
+        })
+        .unwrap();
+}
+
 // ── Committed barriers, not a rank, decide the bound against the head ─
 
 /// How many unordered iterations the race row runs.
