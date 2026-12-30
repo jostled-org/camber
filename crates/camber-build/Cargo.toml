@@ -6,7 +6,6 @@ autotests = false
 description = "Build helpers for Camber code generation"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/jostled-org/camber"
-homepage = "https://github.com/jostled-org/camber"
 documentation = "https://docs.rs/camber-build"
 readme = "../../README.md"
 

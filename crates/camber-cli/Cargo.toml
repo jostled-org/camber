@@ -6,7 +6,6 @@ autotests = false
 description = "CLI, project scaffolding, and config-driven proxy for Camber"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/jostled-org/camber"
-homepage = "https://github.com/jostled-org/camber"
 documentation = "https://docs.rs/camber-cli"
 readme = "../../README.md"
 keywords = ["camber", "cli", "proxy", "tokio", "http"]

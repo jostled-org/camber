@@ -6,7 +6,6 @@ autotests = false
 description = "Opinionated async Rust for IO-bound services on top of Tokio"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/jostled-org/camber"
-homepage = "https://github.com/jostled-org/camber"
 documentation = "https://docs.rs/camber"
 readme = "../../README.md"
 keywords = ["tokio", "async", "http", "runtime", "middleware"]
@@ -56,8 +55,8 @@ tonic = { version = "0.14", default-features = false, features = ["codegen"], op
 tonic-health = { version = "0.14", default-features = false, optional = true }
 tonic-reflection = { version = "0.14", default-features = false, features = ["server"], optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "json", "query"] }
-tikv-jemallocator = { version = "0.7", optional = true }
-mimalloc-crate = { package = "mimalloc", version = "0.1", optional = true }
+tikv-jemallocator = { version = "0.8", optional = true }
+mimalloc-crate = { package = "mimalloc", version = "3.7", optional = true }
 async-nats = { version = "0.53", default-features = false, features = ["jetstream"], optional = true }
 aws-sdk-sqs = { version = "1.123", default-features = false, features = ["default-https-client", "rt-tokio"], optional = true }
 aws-config = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"], optional = true }

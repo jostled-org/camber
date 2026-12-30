@@ -2,7 +2,7 @@ use axum::extract::{Json, Path, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
-use axum::routing::{delete, get, post, put};
+use axum::routing::get;
 use axum::Router;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -38,7 +38,7 @@ struct UserStore {
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> std::io::Result<()> {
     tracing_subscriber::fmt::init();
 
     let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
@@ -63,19 +63,19 @@ async fn main() {
         .layer(middleware::from_fn(auth_middleware))
         .with_state(state);
 
-    let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!("listening on {addr}");
 
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
-        .unwrap();
 }
 
 async fn shutdown_signal() {
-    tokio::signal::ctrl_c()
-        .await
-        .expect("failed to install signal handler");
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        tracing::error!("failed to install signal handler: {error}");
+        std::future::pending::<()>().await;
+    }
 }
 
 async fn auth_middleware(
@@ -162,8 +162,12 @@ async fn update_user(
         Some(u) => u,
         None => return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "not found"}))).into_response(),
     };
-    input.name.map(|n| user.name = n);
-    input.email.map(|e| user.email = e);
+    if let Some(name) = input.name {
+        user.name = name;
+    }
+    if let Some(email) = input.email {
+        user.email = email;
+    }
     (StatusCode::OK, Json(serde_json::to_value(user).unwrap_or_default())).into_response()
 }
 
