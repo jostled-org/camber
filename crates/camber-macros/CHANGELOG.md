@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/jostled-org/camber/compare/camber-macros-v0.11.1...camber-macros-v0.12.0) - 2026-12-30
+
+### Other
+
+- *(deps)* [**breaking**] update lockfile, jemallocator 0.8 and mimalloc 3.7
+
 ## [0.11.1](https://github.com/jostled-org/camber/compare/camber-macros-v0.11.0...camber-macros-v0.11.1) - 2026-12-29
 
 ### Fixed

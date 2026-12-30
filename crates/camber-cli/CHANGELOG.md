@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0](https://github.com/jostled-org/camber/compare/camber-cli-v0.14.3...camber-cli-v0.15.0) - 2026-12-30
+
+### Other
+
+- *(deps)* [**breaking**] update lockfile, jemallocator 0.8 and mimalloc 3.7
+
 ## [0.14.3](https://github.com/jostled-org/camber/compare/camber-cli-v0.14.2...camber-cli-v0.14.3) - 2026-12-29
 
 ### Other

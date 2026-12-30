@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0](https://github.com/jostled-org/camber/compare/camber-v0.19.0...camber-v0.20.0) - 2026-12-30
+
+### Fixed
+
+- *(http)* abort a stopped streaming upload after its answer is read
+
+### Other
+
+- *(deps)* [**breaking**] update lockfile, jemallocator 0.8 and mimalloc 3.7
+
 ## [0.19.0](https://github.com/jostled-org/camber/compare/camber-v0.18.1...camber-v0.19.0) - 2026-12-29
 
 ### Added
