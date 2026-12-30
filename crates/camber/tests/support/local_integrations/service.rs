@@ -96,6 +96,9 @@ impl LocalServices {
     /// Start every service on one run-scoped network and wait, inside one
     /// shared `readiness_bound`, for each to acknowledge its protocol.
     ///
+    /// The bound starts once every container runs and its endpoint is
+    /// published. The engine commands before it are bounded one by one.
+    ///
     /// Any failure tears down whatever was started before it returns.
     pub fn start(
         engine: Engine,
@@ -160,7 +163,6 @@ impl LocalServices {
     }
 
     fn launch(&mut self, specs: &[ServiceSpec], bound: Duration) -> Result<(), FixtureError> {
-        let deadline = Instant::now() + bound;
         let run_label = format!("{RUN_LABEL}={}", self.run_id);
         let network = format!("camber-local-{}", self.run_id);
         // Recorded before creation, so an ambiguous create is still reaped.
@@ -175,8 +177,15 @@ impl LocalServices {
         for spec in specs {
             self.launch_container(spec, &network, &run_label)?;
         }
-        for (index, spec) in specs.iter().enumerate() {
-            let endpoint = self.published_endpoint(index, spec)?;
+        let endpoints = specs
+            .iter()
+            .enumerate()
+            .map(|(index, spec)| self.published_endpoint(index, spec))
+            .collect::<Result<Box<[SocketAddr]>, FixtureError>>()?;
+        // Started only now: each engine command carries its own bound, and one
+        // that ran long must not leave the readiness probe no time at all.
+        let deadline = Instant::now() + bound;
+        for ((index, spec), endpoint) in specs.iter().enumerate().zip(endpoints) {
             self.await_ready(index, spec, endpoint, deadline, bound)?;
         }
         Ok(())

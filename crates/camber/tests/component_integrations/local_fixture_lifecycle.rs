@@ -437,6 +437,11 @@ fn check_refused_start(
 }
 
 /// A refused readiness acknowledgement tears down before start returns.
+///
+/// Every engine command here outlasts the readiness bound on its own. The
+/// bound covers readiness, not the engine work before it, so the refusal the
+/// peer sends is still what ends the start. A bound that also covered launch
+/// would expire before any probe ran, and the peer would see no connection.
 fn readiness_failure(stub: &EngineStub, failures: &mut Vec<String>) {
     const ROW: &str = "readiness failure";
     let run_id = "refused";
@@ -445,7 +450,7 @@ fn readiness_failure(stub: &EngineStub, failures: &mut Vec<String>) {
     let owned = expected(run_id, &["nats"]);
 
     let start = LocalServices::start(
-        Engine::at(stub.program()),
+        Engine::at(stub.slowed_program(REFUSED_READINESS_BOUND)),
         run_id,
         &[nats_spec()],
         REFUSED_READINESS_BOUND,

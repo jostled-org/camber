@@ -15,6 +15,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use super::service::SERVICE_LABEL;
 use crate::delivery_fixture::{quoted, run_bounded, write_executable, write_file};
@@ -82,6 +83,25 @@ impl EngineStub {
 
     pub fn program(&self) -> PathBuf {
         self.bin().join("docker")
+    }
+
+    /// A `docker` that waits `delay` before it runs the stub, so every engine
+    /// command takes at least that long.
+    ///
+    /// The wait stands in for a slow engine: the duration of engine work is
+    /// what a row that uses it puts under test. It lives outside [`bin`](Self::bin),
+    /// which holds only the stub.
+    pub fn slowed_program(&self, delay: Duration) -> PathBuf {
+        let slowed = self.root.path().join("slowed");
+        fs::create_dir_all(&slowed).expect("slowed engine directory was not created");
+        let program = slowed.join("docker");
+        let script = format!(
+            "#!/bin/sh\nsleep {}\nexec {} \"$@\"\n",
+            delay.as_secs_f64(),
+            quoted(&self.program()),
+        );
+        write_executable(&program, script);
+        program
     }
 
     fn state(&self) -> PathBuf {
