@@ -280,6 +280,91 @@ fn stopped_upload_aborts_its_upstream_request_after_the_answer() {
         .unwrap();
 }
 
+/// A refusal that loses to the upstream head waits for the answer like a stop.
+///
+/// The crossing is observed while the head is still held, and is released only
+/// once the head has taken this operation's commitment. Its refusal then reaches
+/// a coordinator that no longer reads it, so the head's answer stands. The
+/// upload still owes its upstream an abort, and sending it before the answer has
+/// been read would fail the answer the head committed. So the peer reads the
+/// whole answer, nothing is mapped, and the upstream sees its request end
+/// without the terminator.
+#[test]
+fn refused_upload_that_loses_to_the_head_aborts_after_the_answer() {
+    common::test_runtime()
+        .shutdown_timeout(Duration::from_secs(5))
+        .run(|| {
+            let row = "refusal lost to the head";
+            let in_flight = "a".repeat(IN_FLIGHT_ANSWER);
+            let upstream = raw_upstream(200, &in_flight, UpstreamAnswers::OnHead);
+            let probes = Probes::new();
+            let server = streaming_proxy(&upstream.backend(), CEILING, &probes);
+            let controller = server.controller();
+            let head = ResponseCommitmentEdge::UpstreamHeadReady;
+            let crossing = ResponseCommitmentEdge::RequestBodyLimitObserved;
+            for edge in [head, crossing] {
+                controller
+                    .commitment
+                    .pause_once(edge)
+                    .expect("arm the edge this row holds");
+            }
+
+            let mut peer = wire::connect(server.addr()).expect("the paced peer connected");
+            open_upload(&mut peer, wire::DEFAULT_HOST);
+            wire::write_chunk(&mut peer, UNDER).expect("the first frame reached the proxy");
+            wire::wait_paused_blocking(controller, head, row);
+            wire::write_chunk(&mut peer, &CROSSING).expect("the crossing frame reached the proxy");
+            wire::wait_paused_blocking(controller, crossing, row);
+
+            controller
+                .commitment
+                .release(head)
+                .expect("let the head take the commitment");
+            let committed = wire::poll_until(SETTLE_BOUND, || {
+                controller.commitment.observed().commits == 1
+            });
+            assert!(
+                committed,
+                "{row}: the upstream head took the one commitment"
+            );
+            controller
+                .commitment
+                .release(crossing)
+                .expect("let the losing crossing end the upload");
+
+            let answered = wire::read_http_response_bounded(&mut peer)
+                .expect("the whole answer reached the peer: no abort cut it off");
+            assert_eq!(answered.status, 200, "{row}: the head's answer stands");
+            assert_eq!(
+                answered.body.len(),
+                IN_FLIGHT_ANSWER,
+                "{row}: aborting the refused upload left the committed answer whole"
+            );
+            assert!(
+                common::drain(&probes.mapped).is_empty(),
+                "{row}: a refusal that lost the commitment maps nothing"
+            );
+
+            let ended = wire::poll_until(SETTLE_BOUND, || upstream.dropped() == 1);
+            assert!(
+                ended,
+                "{row}: the upstream request ended at the transport: {} connection(s) ended there",
+                upstream.dropped()
+            );
+            assert!(
+                !upstream.forwarded(CHUNKED_END),
+                "{row}: a refused upload never tells its upstream the request finished"
+            );
+            assert!(
+                !upstream.forwarded(&CROSSING),
+                "{row}: the crossing frame never reaches the upstream"
+            );
+
+            runtime::request_shutdown();
+        })
+        .unwrap();
+}
+
 // ── Committed barriers, not a rank, decide the bound against the head ─
 
 /// How many unordered iterations the race row runs.

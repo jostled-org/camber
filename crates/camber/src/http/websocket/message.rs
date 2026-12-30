@@ -3,14 +3,12 @@ use tokio_tungstenite::tungstenite::protocol::Message;
 
 use super::terminal::WsCloseCause;
 
-/// A WebSocket message — either UTF-8 text or raw binary.
+/// A WebSocket message the peer sent — either UTF-8 text or raw binary.
 ///
-/// The binary variant is one shared immutable buffer, both for what a peer sent
-/// and for what a send admitted. It is moved from the caller through the
-/// outbound queue into the transport frame and never copied along the way, so
-/// one payload offered to many connections stays one allocation. The copy a
-/// borrowed payload needs is taken at the public admission boundary, where the
-/// borrow ends.
+/// Receives yield it; sends never take it. A send builds its transport frame
+/// directly, so a shared payload offered to many connections moves into each
+/// frame without a copy. The binary variant is the received buffer itself, not
+/// a copy of it.
 #[derive(Debug, Clone)]
 pub enum WsMessage {
     Text(Box<str>),

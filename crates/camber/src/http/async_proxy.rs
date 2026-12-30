@@ -829,16 +829,17 @@ pub(super) enum UploadDisposition {
 
 /// Spawn a task that streams response body chunks into an mpsc channel.
 ///
-/// Shared between buffered-request and incoming-streaming proxy paths.
+/// Used by the streaming proxy path only: the buffered path reads its answer
+/// whole.
 ///
 /// Each frame is read under the quiet interval this route configured, and only
 /// the read is: time spent waiting for the downstream peer to take a frame is
 /// backpressure, not an upstream that went quiet, and charging it here would end
 /// healthy transfers whose reader is simply slower than their producer.
 ///
-/// The task holds `answer` until it exits, for whatever reason. Its drop tells a
-/// stopped upload that nothing more will be read from this answer, so the upload
-/// can abort its upstream request without failing the body read here.
+/// The task holds `answer` until it exits, for whatever reason. Its drop tells an
+/// upload that ended short that nothing more will be read from this answer, so
+/// the upload can abort its upstream request without failing the body read here.
 fn spawn_response_streamer(
     resp: reqwest::Response,
     idle: std::time::Duration,
@@ -1008,18 +1009,18 @@ fn upload_aborted() -> std::io::Error {
 
 /// Held for as long as one request's upstream answer may still be read.
 ///
-/// A stopped upload waits for this to drop before it aborts its upstream
-/// request. hyper fails a response body whose request body failed, so an abort
-/// sent while the answer is still arriving would cut off the answer the head
-/// committed.
+/// An upload that ends short waits for this to drop before it aborts its
+/// upstream request. hyper fails a response body whose request body failed, so
+/// an abort sent while the answer is still arriving would cut off the answer the
+/// head committed. A refusal waits too: it cannot tell from inside the upload
+/// whether it won the commitment, and a refusal that won drops the hold as soon
+/// as the forward returns.
 type AnswerHold = oneshot::Sender<()>;
 
 /// How a bounded upload ends the request it was forwarding upstream.
 enum UpstreamEnding {
     /// The payload arrived whole, so the request finishes.
     Finished,
-    /// The request is aborted at once.
-    Aborted,
     /// The request is aborted once its answer has been read.
     AbortedAfterAnswer,
 }
@@ -1033,8 +1034,7 @@ impl UpstreamEnding {
     const fn of(end: &UploadEnd) -> Self {
         match end {
             UploadEnd::Drained => Self::Finished,
-            UploadEnd::Refused(..) => Self::Aborted,
-            UploadEnd::Stopped => Self::AbortedAfterAnswer,
+            UploadEnd::Refused(..) | UploadEnd::Stopped => Self::AbortedAfterAnswer,
         }
     }
 }
@@ -1255,14 +1255,14 @@ impl BoundedUpload {
     ///
     /// Only a drained upload ends its body cleanly. A refusal or a stop leaves
     /// as a stream error: an upstream given a clean end would take a truncated
-    /// request for a complete one. A stop reports first, so the coordinator's
-    /// quiescence is not held, and aborts only once its answer has been read.
+    /// request for a complete one. Either reports first, so the coordinator is
+    /// never held, and aborts only once its answer has been read: a refusal that
+    /// lost the commitment to the head would otherwise cut the head's answer.
     async fn ended(mut self, end: UploadEnd) -> Option<(UploadItem, Self)> {
         let ending = UpstreamEnding::of(&end);
         self.report(end);
         match ending {
             UpstreamEnding::Finished => None,
-            UpstreamEnding::Aborted => Some((Err(upload_aborted()), self)),
             UpstreamEnding::AbortedAfterAnswer => {
                 self.answer_read().await;
                 Some((Err(upload_aborted()), self))

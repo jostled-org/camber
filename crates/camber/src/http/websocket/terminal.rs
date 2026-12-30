@@ -33,9 +33,10 @@ pub enum WsCloseCause {
     HeartbeatExpired,
     /// Authorization or a message callback exceeded its deadline.
     HandlerExpired,
-    /// Authorization did not grant access.
+    /// Authorization denied access or returned an error.
     Unauthorized,
-    /// A managed message callback failed or panicked.
+    /// A managed message callback failed, or authorization or a message
+    /// callback panicked.
     HandlerFailed,
 }
 
