@@ -824,7 +824,14 @@ where
     finish_upgrade_handoff(event, &upgrade, connection, upgrade_transport, transport).await;
     upgrade.join().await;
     retention.release();
-    transport.join().await;
+    // Closed, not joined. A child that took the transport dropped its stream
+    // when it ended, which already aborted the reader. A handoff whose `101`
+    // never went out — the handler was refused after the connection took its
+    // offer — left the stream inside `connection`, and its reader waits on the
+    // peer for as long as the peer likes, or for good once a second chunk finds
+    // the one-slot queue full. Joining that reader would hold this connection's
+    // permit on a peer the server has already answered.
+    transport.close().await;
     ConnectionFlow::Finished
 }
 

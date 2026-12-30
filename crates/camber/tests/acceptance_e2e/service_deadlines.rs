@@ -593,7 +593,7 @@ async fn assert_websocket_handoff_spends_the_request_total(path: &str, upgrade: 
         let answered = http_support::read_http_response_bounded(&mut peer)
             .unwrap_or_else(|error| panic!("{named} was never answered: {error}"));
         http_support::assert_connection_closed(&mut peer, &format!("{named}, refused"));
-        answered
+        (answered, peer)
     });
     // Proves the refusal below is the handoff's and not the handshake's: the
     // ticket reached the registrar, so negotiation had already succeeded.
@@ -603,14 +603,14 @@ async fn assert_websocket_handoff_spends_the_request_total(path: &str, upgrade: 
         upgrade,
     )
     .await;
-    let answered = answered.await.expect("the upgrading peer settled");
+    let (answered, refused_peer) = answered.await.expect("the upgrading peer settled");
 
     assert_handoff_refusal_is_the_frameworks(&controller.commitment, &log, &answered, upgrade);
     controller
         .upgrades
         .release(UpgradeOwnerEdge::AfterHandoffSubmitted)
         .expect("the held handoff was released");
-    assert_refused_handoff_returns_its_permit(addr, &log, upgrade).await;
+    assert_refused_handoff_returns_its_permit(addr, refused_peer, &log, upgrade).await;
 
     server
         .shutdown_bounded(SHUTDOWN_BOUND)
@@ -665,9 +665,16 @@ fn assert_handoff_refusal_is_the_frameworks(
 /// Under `connection_limit(1)` a permit that outlived the refusal leaves nothing
 /// here that can be accepted, and the probe runs against a live listener, where
 /// teardown cannot mask it.
+///
+/// The refused peer stays connected until the probe is answered. The server
+/// closed that connection when it refused the upgrade, so its permit is owed
+/// back at once, not when the peer chooses to leave. A peer that keeps its
+/// socket open, or whose last bytes arrive in more than one read, must not hold
+/// the one slot.
 #[cfg(feature = "ws")]
 async fn assert_refused_handoff_returns_its_permit(
     addr: SocketAddr,
+    refused_peer: std::net::TcpStream,
     log: &MapperLog,
     upgrade: &str,
 ) {
@@ -679,6 +686,7 @@ async fn assert_refused_handoff_returns_its_permit(
     })
     .await
     .expect("the permit probe settled");
+    drop(refused_peer);
     assert_eq!(
         served.status,
         200,
