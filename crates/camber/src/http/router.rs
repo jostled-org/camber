@@ -18,6 +18,7 @@ use super::static_files::{DEFAULT_STATIC_FILE_LIMIT, frozen_static_file_limit};
 use super::stream::IntoStreamResponse;
 use super::trie::{
     CANONICAL_METHODS, MultipartRegistration, RouteHandler, SseFeed, SseProducer, TrieNode,
+    TruncatedPattern,
 };
 #[cfg(feature = "ws")]
 use super::websocket::{WsCloseCause, WsConn, WsInvocation, WsMessage, WsPolicy, WsSession};
@@ -60,9 +61,14 @@ impl std::fmt::Debug for Router {
 ///
 /// Routes are inserted into a trie during registration, then frozen
 /// via `freeze()` before serving. Static segments take priority over
-/// parameterized segments (`:name`) during matching.
+/// parameterized segments (`:name`), and both over a wildcard (`*name`),
+/// which captures the rest of the path. A wildcard must be a pattern's last
+/// segment: the serve terminal refuses a pattern with a segment after it (see
+/// [route refusals](super::ServerBuilder#route-refusals)).
 pub struct Router {
     root: TrieNode,
+    /// The first pattern registration refused, reported when a server starts.
+    truncated: Option<TruncatedPattern>,
     middleware: Vec<MiddlewareFn>,
     buffers: BufferConfig,
     skip_middleware_for_internal: bool,
@@ -80,6 +86,7 @@ impl Default for Router {
     fn default() -> Self {
         Self {
             root: TrieNode::new(),
+            truncated: None,
             middleware: Vec::new(),
             buffers: BufferConfig::default(),
             skip_middleware_for_internal: false,
@@ -217,6 +224,34 @@ impl Router {
     /// Whether a route registered at exactly this static path claims it.
     pub(super) fn claims_static_path(&self, path: &str) -> bool {
         self.root.claims_static(path)
+    }
+
+    /// Register one route, or keep the first pattern the trie refused.
+    ///
+    /// Registration methods return nothing, so a refused pattern is held here
+    /// and reported by the serve terminal, where the routes are first checked
+    /// as a whole.
+    fn insert_route(&mut self, method: Method, path: &str, handler: RouteHandler) {
+        match (
+            self.root.insert_route(method, path, handler),
+            &self.truncated,
+        ) {
+            (Err(refused), None) => self.truncated = Some(refused),
+            (Err(_), Some(_)) | (Ok(()), _) => {}
+        }
+    }
+
+    /// Refuse this router if any registration named a segment after its
+    /// wildcard.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RuntimeError::InvalidArgument` naming the first such pattern.
+    pub(super) fn refuse_truncated_patterns(&self) -> Result<(), RuntimeError> {
+        match &self.truncated {
+            Some(refused) => Err(refused.refusal()),
+            None => Ok(()),
+        }
     }
 
     /// Skip middleware for internal routes (`/health`, `/metrics`, `/debug/pprof/cpu`).
@@ -435,7 +470,7 @@ impl Router {
             }),
             limits,
         );
-        self.root.insert_route(
+        self.insert_route(
             method,
             path,
             RouteHandler::Multipart(Arc::new(registration)),
@@ -612,7 +647,7 @@ impl Router {
         budget: Option<super::TransferBudget>,
         producer: SseProducer,
     ) {
-        self.root.insert_route(
+        self.insert_route(
             method,
             path,
             RouteHandler::Sse(Arc::new(super::trie::SseRegistration::new(
@@ -756,7 +791,7 @@ impl Router {
         F: Fn(&Request, WsConn) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), RuntimeError>> + Send + 'static,
     {
-        self.root.insert_route(
+        self.insert_route(
             Method::Get,
             path,
             RouteHandler::WebSocket(super::ws_proxy::direct_ws_launcher(
@@ -928,8 +963,8 @@ impl Router {
         beneath: RouteHandler,
         at_prefix: RouteHandler,
     ) {
-        self.root.insert_route(method, &patterns.wildcard, beneath);
-        self.root.insert_route(method, &patterns.exact, at_prefix);
+        self.insert_route(method, &patterns.wildcard, beneath);
+        self.insert_route(method, &patterns.exact, at_prefix);
     }
 
     /// Serve static files from `dir` under the given URL `prefix`.
@@ -993,7 +1028,7 @@ impl Router {
         Fut: Future<Output = R> + Send + 'static,
         R: IntoResponse + 'static,
     {
-        self.root.insert_route(
+        self.insert_route(
             method,
             path,
             RouteHandler::Async(
@@ -1013,7 +1048,7 @@ impl Router {
         Fut: Future<Output = R> + Send + 'static,
         R: IntoStreamResponse,
     {
-        self.root.insert_route(
+        self.insert_route(
             method,
             path,
             RouteHandler::Stream(Arc::new(move |req| {

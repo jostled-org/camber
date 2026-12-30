@@ -255,12 +255,16 @@ impl ServerRoutes {
         }
     }
 
-    /// Refuse a host router with a host no request can select, or one added
-    /// more than once.
-    fn refuse_unservable_hosts(&self) -> Result<(), RuntimeError> {
+    /// Refuse what registration accepted but no server can serve: a host no
+    /// request can select or one added more than once, and a route pattern
+    /// with a segment after its wildcard.
+    fn refuse_unservable_routes(&self) -> Result<(), RuntimeError> {
         match self {
-            Self::Single(_) => Ok(()),
-            Self::Host(host_router) => host_router.refuse_unservable_hosts(),
+            Self::Single(router) => router.refuse_truncated_patterns(),
+            Self::Host(host_router) => {
+                host_router.refuse_unservable_hosts()?;
+                host_router.refuse_truncated_patterns()
+            }
         }
     }
 
@@ -308,12 +312,23 @@ impl ServerRoutes {
 /// therefore keeps the authority its constructor saw, and ambient context that
 /// changes afterwards cannot reach the server.
 ///
-/// Camber matches its internal routes (the resource health report, `/metrics`,
-/// `/debug/pprof/cpu`) before the router. Every terminal refuses a router that
-/// registers the exact path of one this server answers, with
-/// `RuntimeError::InvalidArgument` naming the path, rather than serve a route
-/// that could never answer. [`HealthRoute`](super::HealthRoute) moves or
-/// disables the health report.
+/// # Route refusals
+///
+/// Every terminal refuses routes that could never answer as registered, with
+/// `RuntimeError::InvalidArgument` naming the route:
+///
+/// - a [`HostRouter`](super::HostRouter) host added more than once, or one no
+///   request can select (not a valid authority, or with a port);
+/// - a route pattern with a segment after its wildcard, such as
+///   `/files/*path/meta`, including a proxy or static-files prefix that holds a
+///   wildcard;
+/// - a router route at the exact path of an internal route this server answers.
+///   Camber matches its internal routes (the resource health report,
+///   `/metrics`, `/debug/pprof/cpu`) before the router.
+///   [`HealthRoute`](super::HealthRoute) moves or disables the health report.
+///
+/// [`serve`](Self::serve) refuses the first two before a runtime is minted or
+/// its address is bound.
 ///
 /// ```rust,no_run
 /// use camber::RuntimeError;
@@ -431,14 +446,13 @@ impl ServerBuilder {
     /// teardown failures from `RuntimeBuilder::run` propagate here too — that is
     /// the difference between this terminal and
     /// [`serve_listener`](Self::serve_listener). Returns
-    /// `RuntimeError::InvalidArgument` for a [`HostRouter`](super::HostRouter)
-    /// host that [`HostRouter::add`](super::HostRouter::add) refuses, before a
-    /// runtime is minted or `addr` is bound.
+    /// `RuntimeError::InvalidArgument` for a
+    /// [route refusal](Self#route-refusals).
     pub fn serve(self, addr: &str) -> Result<(), RuntimeError> {
         // Checked before a runtime is minted or `addr` is bound, so a
         // registration error never holds the address. `freeze` checks again
         // for the terminals whose caller bound the listener.
-        self.routes.refuse_unservable_hosts()?;
+        self.routes.refuse_unservable_routes()?;
         match runtime::has_runtime() {
             true => self.bind_and_serve(addr),
             // The minted runtime carries this builder's own policy, so its
@@ -475,8 +489,7 @@ impl ServerBuilder {
     /// runtime, which has no worker core to hand off for the blocking wait, and
     /// `RuntimeError::InvalidArgument` when [`tls`](Self::tls) named a
     /// certificate for a Unix listener or for a
-    /// [`HostRouter`](super::HostRouter) host that
-    /// [`HostRouter::add`](super::HostRouter::add) refuses. Listener and connection failures
+    /// [route refusal](Self#route-refusals). Listener and connection failures
     /// propagate as `RuntimeError::Io`, including a failure to remove the Unix
     /// socket path this listener owns.
     pub fn serve_listener(self, listener: net::Listener) -> Result<(), RuntimeError> {
@@ -507,8 +520,7 @@ impl ServerBuilder {
     ///
     /// Returns `RuntimeError::NoRuntime` when no Tokio executor is established
     /// to spawn connection work on, and `RuntimeError::InvalidArgument` for a
-    /// [`HostRouter`](super::HostRouter) host that
-    /// [`HostRouter::add`](super::HostRouter::add) refuses.
+    /// [route refusal](Self#route-refusals).
     pub fn serve_async(
         self,
         listener: tokio::net::TcpListener,
@@ -527,8 +539,8 @@ impl ServerBuilder {
     /// # Errors
     ///
     /// Returns `RuntimeError::NoRuntime` when no Tokio executor is established,
-    /// and `RuntimeError::InvalidArgument` for a [`HostRouter`](super::HostRouter)
-    /// host that [`HostRouter::add`](super::HostRouter::add) refuses. Each refusal is
+    /// and `RuntimeError::InvalidArgument` for a
+    /// [route refusal](Self#route-refusals). Each refusal is
     /// synchronous: there is no owner to hand back for a server that was never
     /// started.
     pub fn serve_background(
@@ -556,15 +568,14 @@ impl ServerBuilder {
     ///
     /// # Errors
     ///
-    /// Returns `RuntimeError::InvalidArgument` for a host router host that
-    /// [`HostRouter::add`](super::HostRouter::add) refuses, for a certificate this builder named on a listener
-    /// that cannot wrap one, or for a router route at the exact path of an
-    /// internal route this server answers.
+    /// Returns `RuntimeError::InvalidArgument` for a
+    /// [route refusal](Self#route-refusals), or for a certificate this builder
+    /// named on a listener that cannot wrap one.
     fn freeze(
         self,
         listener: net::Listener,
     ) -> Result<(ServerSupervisor, StopAuthority, EffectivePolicies), RuntimeError> {
-        self.routes.refuse_unservable_hosts()?;
+        self.routes.refuse_unservable_routes()?;
         let buffers = self.routes.buffer_config();
         let snapshot = ServerContextSnapshot::capture(buffers, self.policy, self.runtime_origin);
         self.routes.refuse_shadowed(&snapshot)?;
@@ -632,7 +643,9 @@ fn refuse_without_tokio() -> Result<(), RuntimeError> {
 ///
 /// # Errors
 ///
-/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established.
+/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established,
+/// and `RuntimeError::InvalidArgument` for a
+/// [route refusal](ServerBuilder#route-refusals).
 pub fn serve_async(
     listener: tokio::net::TcpListener,
     router: Router,
@@ -644,7 +657,9 @@ pub fn serve_async(
 ///
 /// # Errors
 ///
-/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established.
+/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established,
+/// and `RuntimeError::InvalidArgument` for a
+/// [route refusal](ServerBuilder#route-refusals).
 pub fn serve_async_tls(
     listener: tokio::net::TcpListener,
     router: Router,
@@ -660,8 +675,8 @@ pub fn serve_async_tls(
 /// # Errors
 ///
 /// Returns `RuntimeError::NoRuntime` when no Tokio executor is established,
-/// and `RuntimeError::InvalidArgument` for a host that
-/// [`HostRouter::add`](super::HostRouter::add) refuses.
+/// and `RuntimeError::InvalidArgument` for a
+/// [route refusal](ServerBuilder#route-refusals).
 pub fn serve_async_hosts(
     listener: tokio::net::TcpListener,
     host_router: super::host_router::HostRouter,
@@ -674,8 +689,8 @@ pub fn serve_async_hosts(
 /// # Errors
 ///
 /// Returns `RuntimeError::NoRuntime` when no Tokio executor is established,
-/// and `RuntimeError::InvalidArgument` for a host that
-/// [`HostRouter::add`](super::HostRouter::add) refuses.
+/// and `RuntimeError::InvalidArgument` for a
+/// [route refusal](ServerBuilder#route-refusals).
 pub fn serve_async_hosts_tls(
     listener: tokio::net::TcpListener,
     host_router: super::host_router::HostRouter,
@@ -694,7 +709,9 @@ pub fn serve_async_hosts_tls(
 ///
 /// # Errors
 ///
-/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established.
+/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established,
+/// and `RuntimeError::InvalidArgument` for a
+/// [route refusal](ServerBuilder#route-refusals).
 pub fn serve_background(
     listener: tokio::net::TcpListener,
     router: Router,
@@ -706,7 +723,9 @@ pub fn serve_background(
 ///
 /// # Errors
 ///
-/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established.
+/// Returns `RuntimeError::NoRuntime` when no Tokio executor is established,
+/// and `RuntimeError::InvalidArgument` for a
+/// [route refusal](ServerBuilder#route-refusals).
 pub fn serve_background_tls(
     listener: tokio::net::TcpListener,
     router: Router,
@@ -720,8 +739,8 @@ pub fn serve_background_tls(
 /// # Errors
 ///
 /// Returns `RuntimeError::NoRuntime` when no Tokio executor is established,
-/// and `RuntimeError::InvalidArgument` for a host that
-/// [`HostRouter::add`](super::HostRouter::add) refuses.
+/// and `RuntimeError::InvalidArgument` for a
+/// [route refusal](ServerBuilder#route-refusals).
 pub fn serve_background_hosts(
     listener: tokio::net::TcpListener,
     host_router: super::host_router::HostRouter,
@@ -734,8 +753,8 @@ pub fn serve_background_hosts(
 /// # Errors
 ///
 /// Returns `RuntimeError::NoRuntime` when no Tokio executor is established,
-/// and `RuntimeError::InvalidArgument` for a host that
-/// [`HostRouter::add`](super::HostRouter::add) refuses.
+/// and `RuntimeError::InvalidArgument` for a
+/// [route refusal](ServerBuilder#route-refusals).
 pub fn serve_background_hosts_tls(
     listener: tokio::net::TcpListener,
     host_router: super::host_router::HostRouter,
@@ -756,7 +775,8 @@ pub fn serve_background_hosts_tls(
 /// error the supervisor propagates. When no runtime context is established this
 /// establishes one, so runtime startup and teardown failures propagate here
 /// too — that is the difference between this entry point and
-/// [`serve_listener`].
+/// [`serve_listener`]. Returns `RuntimeError::InvalidArgument` for a
+/// [route refusal](ServerBuilder#route-refusals).
 pub fn serve(addr: &str, router: Router) -> Result<(), RuntimeError> {
     server(router).serve(addr)
 }
@@ -767,7 +787,9 @@ pub fn serve(addr: &str, router: Router) -> Result<(), RuntimeError> {
 ///
 /// Returns `RuntimeError::NoRuntime` if no runtime context is established, and
 /// `RuntimeError::Http` when the caller is already inside a current-thread
-/// runtime. Listener and connection failures propagate as `RuntimeError::Io`.
+/// runtime, and `RuntimeError::InvalidArgument` for a
+/// [route refusal](ServerBuilder#route-refusals). Listener and connection
+/// failures propagate as `RuntimeError::Io`.
 pub fn serve_listener(listener: net::Listener, router: Router) -> Result<(), RuntimeError> {
     server(router).serve_listener(listener)
 }
@@ -778,8 +800,8 @@ pub fn serve_listener(listener: net::Listener, router: Router) -> Result<(), Run
 ///
 /// Returns `RuntimeError::NoRuntime` if no runtime context is established, and
 /// `RuntimeError::Http` when the caller is already inside a current-thread
-/// runtime, and `RuntimeError::InvalidArgument` for a host that
-/// [`HostRouter::add`](super::HostRouter::add) refuses. Listener and connection failures propagate as
+/// runtime, and `RuntimeError::InvalidArgument` for a
+/// [route refusal](ServerBuilder#route-refusals). Listener and connection failures propagate as
 /// `RuntimeError::Io`.
 pub fn serve_hosts(
     listener: net::Listener,

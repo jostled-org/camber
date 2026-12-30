@@ -1,6 +1,7 @@
 use crate::runtime_support as common;
 
 use crate::deterministic::{DeterministicCase, DeterministicGenerator};
+use camber::RuntimeError;
 use camber::http::ClientResponse;
 use camber::http::{self, Request, Response, Router};
 use camber::runtime;
@@ -408,4 +409,108 @@ async fn structurally_identical_routes_keep_their_own_capture_names() {
     assert_eq!(posted.text().unwrap(), "acme");
 
     server.shutdown_bounded(Duration::from_secs(2)).unwrap();
+}
+
+/// One way to register a pattern with a segment after its wildcard, and the
+/// pattern its refusal must name.
+struct TruncatedRegistration {
+    label: &'static str,
+    pattern: &'static str,
+    routes: fn() -> http::ServerBuilder,
+}
+
+fn answering_router(pattern: &str) -> Router {
+    let mut router = Router::new();
+    router.get(pattern, |_req: &Request| async {
+        Response::text(200, "matched")
+    });
+    router
+}
+
+const TRUNCATED_REGISTRATIONS: [TruncatedRegistration; 4] = [
+    TruncatedRegistration {
+        label: "route",
+        pattern: "/files/*rest/meta",
+        routes: || http::server(answering_router("/files/*rest/meta")),
+    },
+    TruncatedRegistration {
+        label: "proxy prefix",
+        pattern: "/api/*version/*",
+        routes: || {
+            let mut router = Router::new();
+            router.proxy("/api/*version", "http://127.0.0.1:9");
+            http::server(router)
+        },
+    },
+    TruncatedRegistration {
+        label: "static-files prefix",
+        pattern: "/assets/*tree/*",
+        routes: || {
+            let mut router = Router::new();
+            router.static_files("/assets/*tree", ".");
+            http::server(router)
+        },
+    },
+    TruncatedRegistration {
+        label: "host router child",
+        pattern: "/a/*x/b",
+        routes: || {
+            let mut host_router = http::HostRouter::new();
+            host_router.add("app.test", answering_router("/a/*x/b"));
+            http::server_hosts(host_router)
+        },
+    },
+];
+
+/// Assert one refusal is the truncated-pattern refusal for `registration`.
+fn assert_names_pattern(
+    refused: Result<(), RuntimeError>,
+    registration: &TruncatedRegistration,
+    terminal: &str,
+) {
+    let label = registration.label;
+    match refused {
+        Err(RuntimeError::InvalidArgument(message)) => assert!(
+            message.contains(registration.pattern) && message.contains("wildcard"),
+            "{label} via {terminal}: the refusal names the pattern and its wildcard: {message}"
+        ),
+        other => {
+            panic!("{label} via {terminal}: expected an InvalidArgument refusal, got {other:?}")
+        }
+    }
+}
+
+/// A route pattern with a segment after its wildcard is refused before serving.
+///
+/// A wildcard captures the whole rest of the path, so a segment written after
+/// it can never be matched. Registered as written, the route would answer every
+/// path beneath the wildcard and silently ignore the rest of the pattern. Every
+/// such registration is refused by the serve terminal and names the pattern:
+/// a plain route, a proxy or static-files prefix that holds a wildcard, and a
+/// route on a host router's child.
+///
+/// The address terminal is served at an address this test still holds. A
+/// terminal that reached its bind would fail with `Io`, so an `InvalidArgument`
+/// proves the refusal came before the address was bound. The listener terminal
+/// proves the same refusal for a caller that bound its own listener.
+#[test]
+fn route_with_a_segment_after_its_wildcard_is_refused_at_serve() {
+    common::test_runtime()
+        .run(|| {
+            for registration in &TRUNCATED_REGISTRATIONS {
+                let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = held.local_addr().unwrap().to_string();
+                let refused = (registration.routes)().serve(&addr);
+                drop(held);
+                assert_names_pattern(refused, registration, "an address it may not bind");
+
+                let bound = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                bound.set_nonblocking(true).unwrap();
+                let listener = tokio::net::TcpListener::from_std(bound).unwrap();
+                let refused = (registration.routes)().serve_background(listener).map(drop);
+                assert_names_pattern(refused, registration, "a listener its caller bound");
+            }
+            runtime::request_shutdown();
+        })
+        .unwrap();
 }

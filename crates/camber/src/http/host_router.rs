@@ -104,6 +104,20 @@ impl HostRouter {
 
     /// Whether any host's router, or the default router, registers a route at
     /// exactly this static path.
+    /// Refuse a child router with a pattern that names a segment after its
+    /// wildcard.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RuntimeError::InvalidArgument` naming the first such pattern.
+    pub(super) fn refuse_truncated_patterns(&self) -> Result<(), RuntimeError> {
+        self.hosts
+            .iter()
+            .map(|(_, router)| router)
+            .chain(self.default.as_ref())
+            .try_for_each(Router::refuse_truncated_patterns)
+    }
+
     pub(super) fn claims_static_path(&self, path: &str) -> bool {
         self.hosts
             .iter()

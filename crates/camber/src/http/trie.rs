@@ -408,6 +408,36 @@ fn normalize_route(segments: &[Segment]) -> Arc<str> {
     }
 }
 
+/// A route pattern with a segment after its wildcard, as it was written.
+///
+/// A wildcard captures the whole rest of the path, so nothing after it can
+/// ever be matched. Registered anyway, the route would answer every path
+/// beneath the wildcard and silently ignore the rest of its pattern.
+pub(crate) struct TruncatedPattern(Box<str>);
+
+impl TruncatedPattern {
+    /// The refusal a serve terminal returns for this pattern.
+    pub(crate) fn refusal(&self) -> crate::RuntimeError {
+        crate::RuntimeError::InvalidArgument(
+            format!(
+                "router route {} has a segment after its wildcard; a wildcard captures the \
+                 rest of the path, so it must be the pattern's last segment",
+                self.0
+            )
+            .into_boxed_str(),
+        )
+    }
+}
+
+/// Whether a wildcard segment comes before the pattern's last segment.
+fn wildcard_before_end(segments: &[Segment]) -> bool {
+    segments.split_last().is_some_and(|(_, before)| {
+        before
+            .iter()
+            .any(|segment| matches!(segment, Segment::Wildcard(_)))
+    })
+}
+
 /// Mutable trie node used during route registration.
 pub(crate) struct TrieNode {
     static_children: BTreeMap<Box<str>, TrieNode>,
@@ -426,8 +456,23 @@ impl TrieNode {
         }
     }
 
-    pub(crate) fn insert_route(&mut self, method: Method, path: &str, handler: RouteHandler) {
+    /// Register `handler` for `method` at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a pattern with a segment after its wildcard, and registers
+    /// nothing for it.
+    pub(crate) fn insert_route(
+        &mut self,
+        method: Method,
+        path: &str,
+        handler: RouteHandler,
+    ) -> Result<(), TruncatedPattern> {
         let segments = parse_segments(path);
+        match wildcard_before_end(&segments) {
+            true => return Err(TruncatedPattern(Box::from(path))),
+            false => {}
+        }
         let capture_names = segments
             .iter()
             .filter_map(|segment| match segment {
@@ -444,6 +489,7 @@ impl TrieNode {
             route: normalize_route(&segments),
         };
         self.insert_segments(&segments, registered);
+        Ok(())
     }
 
     /// Whether a route registered at exactly this static path claims it, under

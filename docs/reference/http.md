@@ -26,6 +26,25 @@ Supported registration methods include:
 - `proxy`, `proxy_stream`, and health-checked variants
 - `static_files`, `static_files_with_limit`, and `static_files_unbounded`
 
+### Route Patterns
+
+A pattern is a list of segments separated by `/`:
+
+| Segment | Matches | Read with |
+| --- | --- | --- |
+| `users` | exactly that segment | — |
+| `:id` | one segment | `req.param("id")` |
+| `*path` | the rest of the path, slashes included | `req.param("path")` |
+
+At each position the router tries a static segment first, then a parameter, then a
+wildcard, and falls back to the next when a branch cannot finish the match. A
+wildcard captures everything after it, so it must be the last segment. A pattern
+with a segment after its wildcard, such as `/files/*path/meta`, is refused when the
+server starts: every serve terminal returns `RuntimeError::InvalidArgument` naming
+the pattern, and `serve` returns it before it binds its address. This includes a
+`proxy` or `static_files` prefix that holds a wildcard, because the router mounts a
+wildcard beneath every prefix.
+
 ### Request Body Admission
 
 `Router::max_request_body` and `HostRouter::max_request_body` set a ceiling in
