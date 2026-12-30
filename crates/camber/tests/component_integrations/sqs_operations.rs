@@ -595,9 +595,12 @@ fn configuration_is_per_instance() -> Row {
 /// read-only. Each is one attempt.
 ///
 /// The unanswered query's deadline is the claim, so it keeps a real time
-/// bound. An answered query first opens the pooled connection, so the held
-/// query is one write on that open socket; the held count and the single
-/// accepted connection prove the peer read it there.
+/// bound. An answered query first opens a pooled connection, so the held query
+/// usually needs one write on that open socket. The held count proves the peer
+/// read it. How many connections the peer accepted is not part of the claim:
+/// Hyper returns a connection to its pool from a task of its own once the
+/// answer is read, so a query issued at once can find the pool empty and dial
+/// another.
 fn readiness_names_one_queue_query() -> Row {
     let peer = SqsPeer::start();
     let builder = peer.builder();
@@ -618,8 +621,7 @@ fn readiness_names_one_queue_query() -> Row {
             row_bounded("ready", bounded_client.ready(&queue))?,
             expired(IntegrationOperation::Ready),
         )?;
-        let log = control.wait_held(1, ROW_BOUND)?;
-        expect_eq("connections the unanswered query used", log.accepted, 1)?;
+        control.wait_held(1, ROW_BOUND)?;
         expect_ok("close", row_bounded("close", bounded_client.close())?)?;
         let client = settled("connect", builder.connect())?;
         expect_ok("ready", row_bounded("ready", client.ready(&queue))?)?;
@@ -1097,10 +1099,13 @@ where
 /// an unknown outcome: it was submitted.
 ///
 /// The deadline is the claim, so the row keeps a real time bound. An answered
-/// query first opens the one pooled connection and caches the credentials,
-/// which leaves the send only its signing and one write on that open socket
-/// before the deadline. The peer's single accepted connection proves the send
-/// used it.
+/// query first opens a pooled connection and caches the credentials, which
+/// usually leaves the send only its signing and one write before the deadline.
+/// The held count proves the peer read the send. The connection it came on is
+/// not part of the claim: Hyper returns a connection to its pool from a task of
+/// its own, so a send issued at once can dial another. Submission is marked
+/// before the HTTP client is handed the request, so either way the outcome is
+/// unknown.
 fn held_send_reaches_its_deadline() -> Row {
     let peer = SqsPeer::start();
     let builder = peer.builder().operation_timeout(EXHAUSTED);
@@ -1127,8 +1132,7 @@ fn held_send_reaches_its_deadline() -> Row {
     let verdict = clean_run(outcome).and_then(|()| {
         let log = peer.control().log();
         log.expect_requests(&["GetQueueAttributes", "SendMessage"])?;
-        expect_eq("requests the peer held", log.held, 1)?;
-        expect_eq("connections the peer accepted", log.accepted, 1)
+        expect_eq("requests the peer held", log.held, 1)
     });
     peer.finished(ROW_BOUND, verdict)
 }
