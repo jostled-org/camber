@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0](https://github.com/jostled-org/camber/compare/camber-v0.20.0...camber-v0.21.0) - 2026-12-31
+
+### Fixed
+
+- *(http)* [**breaking**] refuse a route pattern with a segment after its wildcard
+- *(http)* close the upgrade transport so a refused handoff frees its permit
+- *(http)* wait for the answer before aborting a refused upload
+
+### Other
+
+- stop asserting connection reuse in two SQS deadline rows
+- start the local fixture readiness bound after launch
+
 ## [0.20.0](https://github.com/jostled-org/camber/compare/camber-v0.19.0...camber-v0.20.0) - 2026-12-30
 
 ### Fixed
